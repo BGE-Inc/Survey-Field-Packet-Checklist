@@ -1,0 +1,17 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.Identity.Web;
+var builder=WebApplication.CreateBuilder(args);
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
+builder.Services.AddAuthorization();
+var app=builder.Build();
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapGet("/health",()=>Results.Ok(new {status="ok"}));
+var routes=app.MapGroup("/api").RequireAuthorization();
+routes.MapGet("/packets",()=>Results.Problem("SharePoint connection is not configured.",statusCode:503));
+routes.MapGet("/packets/{id:int}",(int id)=>Results.Problem("SharePoint connection is not configured.",statusCode:503));
+routes.MapPost("/packets",()=>Results.Problem("Writes disabled until SharePoint field mapping is verified.",statusCode:503));
+routes.MapPut("/packets/{id:int}",(int id)=>Results.Problem("Writes disabled until SharePoint field mapping is verified.",statusCode:503));
+routes.MapGet("/people",()=>Results.StatusCode(501));
+routes.MapGet("/projects",()=>Results.StatusCode(501));
+app.Run();
