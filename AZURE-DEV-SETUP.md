@@ -24,7 +24,7 @@ Retrieve IDs using Graph Explorer or an administrator-approved Graph client; do 
 ## Build and deployment prerequisites
 - .NET 10 SDK
 - Node.js 22 or later
-- GitHub Packages read permission for private `@bge-inc/ui`; configure a local token through a user-level npm configuration or a scoped GitHub Actions token. Never commit credentials.
+- Frontend uses native HTML controls and local CSS; no private UI package or GitHub Packages credentials are required.
 - `cd web && npm ci` once a lockfile is generated, then `npm run build`.
 - `dotnet publish api/SurveyFieldPacket.Api.csproj -c Release -o publish`; copy `web/dist/*` into `publish/wwwroot/` before deploying the publish directory to Azure App Service.
 - GitHub Actions deployment should use Azure OIDC federation and scoped permissions. Deployment automation is intentionally not enabled until Azure deployment identity and package access are confirmed.
