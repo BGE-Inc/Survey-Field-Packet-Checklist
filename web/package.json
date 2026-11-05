@@ -3,10 +3,11 @@
   "private": true,
   "version": "0.2.0",
   "type": "module",
-  "scripts": { "dev": "vite", "build": "tsc -b && vite build" },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build"
+  },
   "dependencies": {
-    "@bge-inc/ui": "^0.4.0",
-    "@fluentui/react-components": "^9.74.9",
     "@azure/msal-browser": "^4.0.0",
     "@azure/msal-react": "^3.0.0",
     "react": "^19.0.0",
