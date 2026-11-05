@@ -1,17 +1,96 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using Azure.Core;
+using Azure.Identity;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Identity.Web;
-var builder=WebApplication.CreateBuilder(args);
-builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
 builder.Services.AddAuthorization();
-var app=builder.Build();
+builder.Services.AddHttpClient("graph", client =>
+{
+    client.BaseAddress = new Uri("https://graph.microsoft.com/v1.0/");
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+builder.Services.AddSingleton<GraphLists>();
+var app = builder.Build();
+app.UseDefaultFiles();
+app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
-app.MapGet("/health",()=>Results.Ok(new {status="ok"}));
-var routes=app.MapGroup("/api").RequireAuthorization();
-routes.MapGet("/packets",()=>Results.Problem("SharePoint connection is not configured.",statusCode:503));
-routes.MapGet("/packets/{id:int}",(int id)=>Results.Problem("SharePoint connection is not configured.",statusCode:503));
-routes.MapPost("/packets",()=>Results.Problem("Writes disabled until SharePoint field mapping is verified.",statusCode:503));
-routes.MapPut("/packets/{id:int}",(int id)=>Results.Problem("Writes disabled until SharePoint field mapping is verified.",statusCode:503));
-routes.MapGet("/people",()=>Results.StatusCode(501));
-routes.MapGet("/projects",()=>Results.StatusCode(501));
+app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+var routes = app.MapGroup("/api").RequireAuthorization().RequireScope("access_as_user");
+routes.MapGet("/me", (System.Security.Claims.ClaimsPrincipal user) =>
+    Results.Ok(new { name = user.Identity?.Name, authenticated = true }));
+routes.MapGet("/packets", async (GraphLists graph, CancellationToken ct) =>
+{
+    try { return Results.Json(await graph.ReadPackets(ct)); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (HttpRequestException ex) { return Results.Problem("SharePoint request failed.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
+routes.MapGet("/packets/{id:int}", async (int id, GraphLists graph, CancellationToken ct) =>
+{
+    try { return Results.Json(await graph.ReadPacket(id, ct)); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (HttpRequestException) { return Results.Problem("SharePoint request failed.", statusCode: 502); }
+});
+routes.MapPost("/packets", () => Results.Problem("Writes disabled pending SharePoint field mapping and authorization review.", statusCode: 503));
+routes.MapPut("/packets/{id:int}", (int id) => Results.Problem("Writes disabled pending SharePoint field mapping and authorization review.", statusCode: 503));
+routes.MapGet("/people", () => Results.StatusCode(501));
+routes.MapGet("/projects", () => Results.StatusCode(501));
+app.MapFallbackToFile("index.html");
 app.Run();
+
+sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
+{
+    private readonly HttpClient _client = factory.CreateClient("graph");
+    private readonly ClientSecretCredential _credential = new(
+        Required(config, "Graph:TenantId"),
+        Required(config, "Graph:ClientId"),
+        Required(config, "Graph:ClientSecret"));
+
+    private static string Required(IConfiguration cfg, string key) =>
+        !string.IsNullOrWhiteSpace(cfg[key]) ? cfg[key]! :
+        throw new InvalidOperationException($"Missing configuration: {key}");
+
+    private string ListPath()
+    {
+        var siteId = Required(config, "SharePoint:SiteId");
+        var listId = Required(config, "SharePoint:ChecklistListId");
+        return $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(listId)}/items";
+    }
+
+    private async Task<JsonElement> Get(string path, CancellationToken ct)
+    {
+        var token = await _credential.GetTokenAsync(
+            new TokenRequestContext(["https://graph.microsoft.com/.default"]), ct);
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+        using var response = await _client.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+        return json.RootElement.Clone();
+    }
+
+    public async Task<object> ReadPackets(CancellationToken ct)
+    {
+        var items = new List<JsonElement>();
+        string? next = ListPath() + "?$expand=fields&$top=100";
+        for (var page = 0; next is not null && page < 20; page++)
+        {
+            var json = await Get(next, ct);
+            if (json.TryGetProperty("value", out var values))
+                items.AddRange(values.EnumerateArray().Select(v => v.Clone()));
+            next = json.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
+            if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected Graph pagination URL.");
+        }
+        return new { items, count = items.Count, readOnly = true };
+    }
+
+    public async Task<JsonElement> ReadPacket(int id, CancellationToken ct) =>
+        await Get($"{ListPath()}/{id}?$expand=fields", ct);
+}
