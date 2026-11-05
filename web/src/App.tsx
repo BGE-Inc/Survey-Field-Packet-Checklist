@@ -1,4 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useMsal } from '@azure/msal-react';
+import { InteractionRequiredAuthError } from '@azure/msal-browser';
+import { scopes } from './auth';
 import { BgeButton, BgeHeader, BgeStatusBadge } from '@bge-inc/ui';
 import type { Packet, Phase, SurveyTask } from './types';
 
@@ -12,7 +15,44 @@ const blank = (): Packet => ({ id: 0, jobNames: '', jobNumbers: '', status: 'Pen
 const load = (): Packet[] => { try { const raw=localStorage.getItem('bge-survey-demo'); return raw?JSON.parse(raw):demo; } catch { return demo; } };
 const field = (label:string, value:string, change:(v:string)=>void, type='text') => <label className="field"><span>{label}</span><input type={type} value={value} onChange={e=>change(e.target.value)}/></label>;
 export default function App() {
-  const [packets,setPackets]=useState<Packet[]>(load);
+  const { instance, accounts } = useMsal();
+  const account = accounts[0];
+  const [packets,setPackets]=useState<Packet[]>([]);
+  const [liveError,setLiveError]=useState('');
+  const [loading,setLoading]=useState(false);
+  const [rawCount,setRawCount]=useState(0);
+  useEffect(() => {
+    if (!account) return;
+    let active = true;
+    setLoading(true);
+    (async () => {
+      try {
+        let token;
+        try { token = await instance.acquireTokenSilent({ scopes, account }); }
+        catch (e) {
+          if (e instanceof InteractionRequiredAuthError) {
+            await instance.acquireTokenRedirect({ scopes, account });
+            return;
+          }
+          throw e;
+        }
+        const response = await fetch('/api/packets', { headers: { Authorization: `Bearer ${token.accessToken}` } });
+        if (!response.ok) throw new Error(`API returned ${response.status}. Verify SharePoint site/list configuration and deployment.`);
+        const data: { items?: Array<{ id: string; fields?: Record<string, unknown> }>; count?: number } = await response.json();
+        const mapped: Packet[] = (data.items ?? []).map(item => ({
+          id: Number(item.id),
+          jobNames: String(item.fields?.JobNames ?? ''),
+          jobNumbers: String(item.fields?.JobNumbers ?? ''),
+          status: String(item.fields?.Status ?? 'Unknown'),
+          phases: []
+        }));
+        if (active) { setPackets(mapped); setRawCount(data.count ?? mapped.length); setLiveError(''); }
+      } catch (e) {
+        if (active) setLiveError(e instanceof Error ? e.message : 'Unable to load SharePoint requests.');
+      } finally { if (active) setLoading(false); }
+    })();
+    return () => { active = false; };
+  }, [account, instance]);
   const [draft,setDraft]=useState<Packet|null>(null);
   const [search,setSearch]=useState('');
   const [status,setStatus]=useState('');
@@ -30,12 +70,15 @@ export default function App() {
     const next=packets.filter(p=>p.id!==saved.id).concat(saved);
     setPackets(next);localStorage.setItem('bge-survey-demo',JSON.stringify(next));setDraft(null);setError('');
   };
-  return <><div className="demo">DEMO MODE — Sample data is stored only in this browser. No SharePoint changes.</div>
-    <BgeHeader applicationName="Survey Field Packet Checklist" actions={<BgeButton onClick={()=>setDraft(draft?null:blank())}>{draft?'Back to requests':'New Packet'}</BgeButton>}/>
+  if (!account) return <main className="page"><h1>Survey Field Packet Checklist</h1><p>Sign in with your BGE Microsoft account to view DEV SharePoint requests.</p><BgeButton onClick={()=>void instance.loginRedirect({ scopes })}>Sign in with Microsoft</BgeButton></main>;
+  return <><div className="demo">READ-ONLY DEV MODE — SharePoint writes are disabled until field mapping is verified.</div>
+    <BgeHeader applicationName="Survey Field Packet Checklist" actions={<BgeButton appearance="secondary" onClick={()=>void instance.logoutRedirect()}>Sign out</BgeButton>}/>
     <main className="page">
+      <p>Signed in as {account.name ?? account.username}. {loading ? 'Loading SharePoint requests…' : `${rawCount} DEV SharePoint records loaded.`}</p>
+      {liveError&&<p role="alert" style={{color:'#b42318'}}>{liveError}</p>}
       {error&&<p role="alert" style={{color:'#b42318'}}>{error}</p>}
       {!draft?<><div className="toolbar"><label className="field">Search<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Job name or project"/></label><label className="field">Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option>{['Pending Approval','Pending Changes','Approved'].map(s=><option key={s}>{s}</option>)}</select></label><BgeButton appearance="secondary" onClick={()=>{setSearch('');setStatus('')}}>Clear Filters</BgeButton></div>
-        <div className="list">{filtered.map(p=><button key={p.id} className="item" onClick={()=>{setDraft(structuredClone(p));setError('')}}><span><strong>Job Name:</strong> {p.jobNames}<small style={{display:'block'}}>{p.jobNumbers}</small></span><BgeStatusBadge appearance={p.status==='Approved'?'success':'warning'}>{p.status}</BgeStatusBadge></button>)}</div></>:
+        <div className="list">{!loading && !liveError && filtered.length === 0 && <p>No requests found.</p>}{filtered.map(p=><button key={p.id} className="item" onClick={()=>{setDraft(structuredClone(p));setError('Read-only preview: phase loading and editing are not yet connected.')}}><span><strong>Job Name:</strong> {p.jobNames}<small style={{display:'block'}}>{p.jobNumbers}</small></span><BgeStatusBadge appearance={p.status==='Approved'?'success':'warning'}>{p.status}</BgeStatusBadge></button>)}</div></>:
       <><h2>{draft.id?'Edit Field Packet':'New Form'}</h2><div className="form"><section className="panel">
         {field('Job Name *',draft.jobNames,v=>patch({jobNames:v}))}
         {field('Project Number *',draft.jobNumbers,v=>patch({jobNumbers:v}))}
@@ -49,7 +92,7 @@ export default function App() {
           {phase.tasks.map(task=><div className="task" key={task.id}><select aria-label="Type" value={task.type} onChange={e=>patchTask(phase,task,{type:e.target.value,subType:''})}><option value="">Type</option>{Object.keys(types).map(t=><option key={t}>{t}</option>)}</select><select aria-label="Sub Type" value={task.subType} onChange={e=>patchTask(phase,task,{subType:e.target.value})}><option value="">Sub Type</option>{(types[task.type]||[]).map(t=><option key={t}>{t}</option>)}</select><input aria-label="Notes" value={task.notes} placeholder="Notes" onChange={e=>patchTask(phase,task,{notes:e.target.value})}/><BgeButton appearance="secondary" onClick={()=>patchPhase(phase.phaseId,{tasks:phase.tasks.filter(t=>t.id!==task.id)})}>Remove</BgeButton></div>)}
           <p>Phase attachments will be connected to the DEV SharePoint list after authentication is configured.</p>
         </div>)}
-        <div className="toolbar"><BgeButton onClick={save}>Save Demo Packet</BgeButton></div>
+        <div className="toolbar"><BgeButton disabled onClick={save}>Save (disabled until integration verified)</BgeButton></div>
       </section></div></>}
     </main></>;
 }
