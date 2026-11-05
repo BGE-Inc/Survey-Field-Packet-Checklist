@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { scopes } from './auth';
-import { BgeButton, BgeHeader, BgeStatusBadge } from '@bge-inc/ui';
 import type { Packet, Phase, SurveyTask } from './types';
 
 const types: Record<string,string[]> = {
@@ -70,29 +69,29 @@ export default function App() {
     const next=packets.filter(p=>p.id!==saved.id).concat(saved);
     setPackets(next);localStorage.setItem('bge-survey-demo',JSON.stringify(next));setDraft(null);setError('');
   };
-  if (!account) return <main className="page"><h1>Survey Field Packet Checklist</h1><p>Sign in with your BGE Microsoft account to view DEV SharePoint requests.</p><BgeButton onClick={()=>void instance.loginRedirect({ scopes })}>Sign in with Microsoft</BgeButton></main>;
+  if (!account) return <main className="page"><h1>Survey Field Packet Checklist</h1><p>Sign in with your BGE Microsoft account to view DEV SharePoint requests.</p><button onClick={()=>void instance.loginRedirect({ scopes })}>Sign in with Microsoft</button></main>;
   return <><div className="demo">READ-ONLY DEV MODE — SharePoint writes are disabled until field mapping is verified.</div>
-    <BgeHeader applicationName="Survey Field Packet Checklist" actions={<BgeButton appearance="secondary" onClick={()=>void instance.logoutRedirect()}>Sign out</BgeButton>}/>
+    <header className="app-header"><div className="brand"><span className="brand-mark">▦</span><span>Survey Field Packet Checklist</span></div><button onClick={()=>void instance.logoutRedirect()}>Sign out</button></header>
     <main className="page">
       <p>Signed in as {account.name ?? account.username}. {loading ? 'Loading SharePoint requests…' : `${rawCount} DEV SharePoint records loaded.`}</p>
       {liveError&&<p role="alert" style={{color:'#b42318'}}>{liveError}</p>}
       {error&&<p role="alert" style={{color:'#b42318'}}>{error}</p>}
-      {!draft?<><div className="toolbar"><label className="field">Search<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Job name or project"/></label><label className="field">Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option>{['Pending Approval','Pending Changes','Approved'].map(s=><option key={s}>{s}</option>)}</select></label><BgeButton appearance="secondary" onClick={()=>{setSearch('');setStatus('')}}>Clear Filters</BgeButton></div>
-        <div className="list">{!loading && !liveError && filtered.length === 0 && <p>No requests found.</p>}{filtered.map(p=><button key={p.id} className="item" onClick={()=>{setDraft(structuredClone(p));setError('Read-only preview: phase loading and editing are not yet connected.')}}><span><strong>Job Name:</strong> {p.jobNames}<small style={{display:'block'}}>{p.jobNumbers}</small></span><BgeStatusBadge appearance={p.status==='Approved'?'success':'warning'}>{p.status}</BgeStatusBadge></button>)}</div></>:
+      {!draft?<><div className="toolbar"><label className="field">Search<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Job name or project"/></label><label className="field">Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option>{['Pending Approval','Pending Changes','Approved'].map(s=><option key={s}>{s}</option>)}</select></label><button onClick={()=>{setSearch('');setStatus('')}}>Clear Filters</button></div>
+        <div className="list">{!loading && !liveError && filtered.length === 0 && <p>No requests found.</p>}{filtered.map(p=><button key={p.id} className="item" onClick={()=>{setDraft(structuredClone(p));setError('Read-only preview: phase loading and editing are not yet connected.')}}><span><strong>Job Name:</strong> {p.jobNames}<small style={{display:'block'}}>{p.jobNumbers}</small></span><span className="status-badge">{p.status}</span></button>)}</div></>:
       <><h2>{draft.id?'Edit Field Packet':'New Form'}</h2><div className="form"><section className="panel">
         {field('Job Name *',draft.jobNames,v=>patch({jobNames:v}))}
         {field('Project Number *',draft.jobNumbers,v=>patch({jobNumbers:v}))}
         <p>Project and people lookup integrations will be enabled after Entra ID and BGE data access are configured.</p>
         {field('Status',draft.status,v=>patch({status:v}))}
-      </section><section className="panel"><div className="toolbar"><h3>Phases</h3><BgeButton onClick={addPhase}>Add Phase</BgeButton></div>
-        {draft.phases.map(phase=><div className="phase" key={phase.phaseId}><div className="toolbar"><strong>Phase {phase.phaseId}</strong><BgeButton appearance="secondary" onClick={()=>patch({phases:draft.phases.filter(p=>p.phaseId!==phase.phaseId)})}>Remove</BgeButton></div>
+      </section><section className="panel"><div className="toolbar"><h3>Phases</h3><button onClick={addPhase}>Add Phase</button></div>
+        {draft.phases.map(phase=><div className="phase" key={phase.phaseId}><div className="toolbar"><strong>Phase {phase.phaseId}</strong><button onClick={()=>patch({phases:draft.phases.filter(p=>p.phaseId!==phase.phaseId)})}>Remove</button></div>
           {field('Phase *',phase.phase,v=>patchPhase(phase.phaseId,{phase:v}))}
           {field('Due Date *',phase.dueDate,v=>patchPhase(phase.phaseId,{dueDate:v}),'date')}
-          <div className="toolbar"><strong>Survey Types</strong><BgeButton appearance="secondary" onClick={()=>patchPhase(phase.phaseId,{tasks:[...phase.tasks,{id:crypto.randomUUID(),type:'',subType:'',notes:''}]})}>Add Type</BgeButton></div>
-          {phase.tasks.map(task=><div className="task" key={task.id}><select aria-label="Type" value={task.type} onChange={e=>patchTask(phase,task,{type:e.target.value,subType:''})}><option value="">Type</option>{Object.keys(types).map(t=><option key={t}>{t}</option>)}</select><select aria-label="Sub Type" value={task.subType} onChange={e=>patchTask(phase,task,{subType:e.target.value})}><option value="">Sub Type</option>{(types[task.type]||[]).map(t=><option key={t}>{t}</option>)}</select><input aria-label="Notes" value={task.notes} placeholder="Notes" onChange={e=>patchTask(phase,task,{notes:e.target.value})}/><BgeButton appearance="secondary" onClick={()=>patchPhase(phase.phaseId,{tasks:phase.tasks.filter(t=>t.id!==task.id)})}>Remove</BgeButton></div>)}
+          <div className="toolbar"><strong>Survey Types</strong><button onClick={()=>patchPhase(phase.phaseId,{tasks:[...phase.tasks,{id:crypto.randomUUID(),type:'',subType:'',notes:''}]})}>Add Type</button></div>
+          {phase.tasks.map(task=><div className="task" key={task.id}><select aria-label="Type" value={task.type} onChange={e=>patchTask(phase,task,{type:e.target.value,subType:''})}><option value="">Type</option>{Object.keys(types).map(t=><option key={t}>{t}</option>)}</select><select aria-label="Sub Type" value={task.subType} onChange={e=>patchTask(phase,task,{subType:e.target.value})}><option value="">Sub Type</option>{(types[task.type]||[]).map(t=><option key={t}>{t}</option>)}</select><input aria-label="Notes" value={task.notes} placeholder="Notes" onChange={e=>patchTask(phase,task,{notes:e.target.value})}/><button onClick={()=>patchPhase(phase.phaseId,{tasks:phase.tasks.filter(t=>t.id!==task.id)})}>Remove</button></div>)}
           <p>Phase attachments will be connected to the DEV SharePoint list after authentication is configured.</p>
         </div>)}
-        <div className="toolbar"><BgeButton disabled onClick={save}>Save (disabled until integration verified)</BgeButton></div>
+        <div className="toolbar"><button disabled onClick={save}>Save (disabled until integration verified)</button></div>
       </section></div></>}
     </main></>;
 }
