@@ -20,6 +20,9 @@ export default function App() {
   const [liveError,setLiveError]=useState('');
   const [loading,setLoading]=useState(false);
   const [rawCount,setRawCount]=useState(0);
+  const [phaseLoading,setPhaseLoading]=useState(false);
+  const [phaseError,setPhaseError]=useState('');
+  const [phaseItems,setPhaseItems]=useState<Array<{id:string;fields?:Record<string,unknown>}>>([]);
   useEffect(() => {
     if (!account) return;
     let active = true;
@@ -52,6 +55,26 @@ export default function App() {
     })();
     return () => { active = false; };
   }, [account, instance]);
+  const openPacket = async (packet: Packet) => {
+    setDraft(structuredClone(packet));
+    setError('');
+    setPhaseError('');
+    setPhaseItems([]);
+    setPhaseLoading(true);
+    try {
+      const token = await instance.acquireTokenSilent({ scopes, account: account! });
+      const response = await fetch(`/api/packets/${packet.id}/phases`, {
+        headers: { Authorization: `Bearer ${token.accessToken}` }
+      });
+      if (!response.ok) throw new Error(`Phase API returned ${response.status}.`);
+      const data: { items?: Array<{id:string;fields?:Record<string,unknown>}> } = await response.json();
+      setPhaseItems(data.items ?? []);
+    } catch (e) {
+      setPhaseError(e instanceof Error ? e.message : 'Unable to load SharePoint phases.');
+    } finally {
+      setPhaseLoading(false);
+    }
+  };
   const [draft,setDraft]=useState<Packet|null>(null);
   const [search,setSearch]=useState('');
   const [status,setStatus]=useState('');
@@ -77,8 +100,8 @@ export default function App() {
       {liveError&&<p role="alert" style={{color:'#b42318'}}>{liveError}</p>}
       {error&&<p role="alert" style={{color:'#b42318'}}>{error}</p>}
       {!draft?<><div className="toolbar"><label className="field">Search<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Job name or project"/></label><label className="field">Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option>{['Pending Approval','Pending Changes','Approved'].map(s=><option key={s}>{s}</option>)}</select></label><button onClick={()=>{setSearch('');setStatus('')}}>Clear Filters</button></div>
-        <div className="list">{!loading && !liveError && filtered.length === 0 && <p>No requests found.</p>}{filtered.map(p=><button key={p.id} className="item" onClick={()=>{setDraft(structuredClone(p));setError('Read-only preview: phase loading and editing are not yet connected.')}}><span><strong>Job Name:</strong> {p.jobNames}<small style={{display:'block'}}>{p.jobNumbers}</small></span><span className="status-badge">{p.status}</span></button>)}</div></>:
-      <><h2>{draft.id?'Edit Field Packet':'New Form'}</h2><div className="form"><section className="panel">
+        <div className="list">{!loading && !liveError && filtered.length === 0 && <p>No requests found.</p>}{filtered.map(p=><button key={p.id} className="item" onClick={()=>void openPacket(p)}><span><strong>Job Name:</strong> {p.jobNames}<small style={{display:'block'}}>{p.jobNumbers}</small></span><span className="status-badge">{p.status}</span></button>)}</div></>:
+      <><div className="toolbar"><button onClick={()=>setDraft(null)}>Back to requests</button></div><h2>{draft.id?'Field Packet (read-only preview)':'New Form'}</h2><section className="panel"><h3>SharePoint phases</h3>{phaseLoading && <p>Loading phases…</p>}{phaseError && <p role="alert">{phaseError}</p>}{!phaseLoading && !phaseError && phaseItems.length === 0 && <p>No linked phases found.</p>}{phaseItems.map(item => <details key={item.id}><summary>Phase item #{item.id} — {String(item.fields?.Phase ?? item.fields?.Title ?? 'Untitled')}</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify(item.fields ?? {},null,2)}</pre></details>)}<p>Raw SharePoint fields are shown temporarily until the phase schema is verified. Editing and saving remain disabled.</p></section><div className="form"><section className="panel">
         {field('Job Name *',draft.jobNames,v=>patch({jobNames:v}))}
         {field('Project Number *',draft.jobNumbers,v=>patch({jobNumbers:v}))}
         <p>Project and people lookup integrations will be enabled after Entra ID and BGE data access are configured.</p>
