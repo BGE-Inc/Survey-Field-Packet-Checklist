@@ -46,7 +46,8 @@ export default function App() {
           jobNames: String(item.fields?.JobNames ?? ''),
           jobNumbers: String(item.fields?.JobNumbers ?? ''),
           status: String(item.fields?.Status ?? 'Unknown'),
-          phases: []
+          phases: [],
+          createdBy: String((item.fields?.User as {LookupValue?:string;DisplayName?:string}|undefined)?.LookupValue ?? (item.fields?.User as {DisplayName?:string}|undefined)?.DisplayName ?? item.fields?.UserLookupId ?? '')
         }));
         if (active) { setPackets(mapped); setRawCount(data.count ?? mapped.length); setLiveError(''); }
       } catch (e) {
@@ -78,8 +79,19 @@ export default function App() {
   const [draft,setDraft]=useState<Packet|null>(null);
   const [search,setSearch]=useState('');
   const [status,setStatus]=useState('');
+  const [createdBy,setCreatedBy]=useState('');
+  const [projectNumber,setProjectNumber]=useState('');
+  const [sortOrder,setSortOrder]=useState<'newest'|'oldest'>('newest');
   const [error,setError]=useState('');
-  const filtered=useMemo(()=>packets.filter(p=>(p.jobNames+' '+p.jobNumbers).toLowerCase().includes(search.toLowerCase())&&(!status||p.status===status)),[packets,search,status]);
+  const createdByOptions=useMemo(()=>[...new Set(packets.map(p=>p.createdBy ?? '').filter(Boolean))].sort(),[packets]);
+  const projectOptions=useMemo(()=>[...new Set(packets.map(p=>p.jobNumbers).filter(Boolean))].sort(),[packets]);
+  const statusOptions=useMemo(()=>[...new Set(packets.map(p=>p.status).filter(Boolean))].sort(),[packets]);
+  const filtered=useMemo(()=>packets.filter(p=>
+    (p.jobNames+' '+p.jobNumbers).toLowerCase().includes(search.toLowerCase()) &&
+    (!status||p.status===status) &&
+    (!createdBy||p.createdBy===createdBy) &&
+    (!projectNumber||p.jobNumbers===projectNumber)
+  ).sort((a,b)=>sortOrder==='newest'?b.id-a.id:a.id-b.id),[packets,search,status,createdBy,projectNumber,sortOrder]);
   const patch=(v:Partial<Packet>)=>setDraft(p=>p?{...p,...v}:p);
   const patchPhase=(id:number,v:Partial<Phase>)=>patch({phases:draft!.phases.map(p=>p.phaseId===id?{...p,...v}:p)});
   const patchTask=(phase:Phase,task:SurveyTask,v:Partial<SurveyTask>)=>patchPhase(phase.phaseId,{tasks:phase.tasks.map(t=>t.id===task.id?{...t,...v}:t)});
@@ -100,6 +112,31 @@ export default function App() {
       {liveError&&<p role="alert" style={{color:'#b42318'}}>{liveError}</p>}
       {error&&<p role="alert" style={{color:'#b42318'}}>{error}</p>}
       {!draft?<><div className="toolbar"><label className="field">Search<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Job name or project"/></label><label className="field">Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option>{['Pending Approval','Pending Changes','Approved'].map(s=><option key={s}>{s}</option>)}</select></label><button onClick={()=>{setSearch('');setStatus('')}}>Clear Filters</button></div>
+        <div className="list">{!loading && !liveError && filtered.length === 0 && <p>No requests found.</p>}{filtered.map(p=><button key={p.id} className="item" onClick={()=>void openPacket(p)}><span><strong>Job Name:</strong> {p.jobNames}<small style={{display:'block'}}>{p.jobNumbers}</small></span><span className="status-badge">{p.status}</span></button>)}</div></>:
+      <><div className="toolbar"><button onClick={()=>setDraft(null)}>Back to requests</button></div><h2>{draft.id?'Field Packet (read-only preview)':'New Form'}</h2><section className="panel"><h3>SharePoint phases</h3>{phaseLoading && <p>Loading phases…</p>}{phaseError && <p role="alert">{phaseError}</p>}{!phaseLoading && !phaseError && phaseItems.length === 0 && <p>No linked phases found.</p>}{phaseItems.map(item => <details key={item.id}><summary>Phase item #{item.id} — {String(item.fields?.Phase ?? item.fields?.Title ?? 'Untitled')}</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify(item.fields ?? {},null,2)}</pre></details>)}<p>Raw SharePoint fields are shown temporarily until the phase schema is verified. Editing and saving remain disabled.</p></section><div className="form"><section className="panel">
+        {field('Job Name *',draft.jobNames,v=>patch({jobNames:v}))}
+        {field('Project Number *',draft.jobNumbers,v=>patch({jobNumbers:v}))}
+        <p>Project and people lookup integrations will be enabled after Entra ID and BGE data access are configured.</p>
+        {field('Status',draft.status,v=>patch({status:v}))}
+      </section><section className="panel"><div className="toolbar"><h3>Phases</h3><button onClick={addPhase}>Add Phase</button></div>
+        {draft.phases.map(phase=><div className="phase" key={phase.phaseId}><div className="toolbar"><strong>Phase {phase.phaseId}</strong><button onClick={()=>patch({phases:draft.phases.filter(p=>p.phaseId!==phase.phaseId)})}>Remove</button></div>
+          {field('Phase *',phase.phase,v=>patchPhase(phase.phaseId,{phase:v}))}
+          {field('Due Date *',phase.dueDate,v=>patchPhase(phase.phaseId,{dueDate:v}),'date')}
+          <div className="toolbar"><strong>Survey Types</strong><button onClick={()=>patchPhase(phase.phaseId,{tasks:[...phase.tasks,{id:crypto.randomUUID(),type:'',subType:'',notes:''}]})}>Add Type</button></div>
+          {phase.tasks.map(task=><div className="task" key={task.id}><select aria-label="Type" value={task.type} onChange={e=>patchTask(phase,task,{type:e.target.value,subType:''})}><option value="">Type</option>{Object.keys(types).map(t=><option key={t}>{t}</option>)}</select><select aria-label="Sub Type" value={task.subType} onChange={e=>patchTask(phase,task,{subType:e.target.value})}><option value="">Sub Type</option>{(types[task.type]||[]).map(t=><option key={t}>{t}</option>)}</select><input aria-label="Notes" value={task.notes} placeholder="Notes" onChange={e=>patchTask(phase,task,{notes:e.target.value})}/><button onClick={()=>patchPhase(phase.phaseId,{tasks:phase.tasks.filter(t=>t.id!==task.id)})}>Remove</button></div>)}
+          <p>Phase attachments will be connected to the DEV SharePoint list after authentication is configured.</p>
+        </div>)}
+        <div className="toolbar"><button disabled onClick={save}>Save (disabled until integration verified)</button></div>
+      </section></div></>}
+    </main></>;
+}        <div className="toolbar">
+          <label className="field">Search<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Job name or project"/></label>
+          <label className="field">Created By<select value={createdBy} onChange={e=>setCreatedBy(e.target.value)}><option value="">All requesters</option>{createdByOptions.map(v=><option key={v} value={v}>{v}</option>)}</select></label>
+          <label className="field">Project Number<select value={projectNumber} onChange={e=>setProjectNumber(e.target.value)}><option value="">All projects</option>{projectOptions.map(v=><option key={v} value={v}>{v}</option>)}</select></label>
+          <label className="field">Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option>{statusOptions.map(v=><option key={v} value={v}>{v}</option>)}</select></label>
+          <label className="field">Sort<select value={sortOrder} onChange={e=>setSortOrder(e.target.value)}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
+          <button onClick={()=>{setSearch('');setStatus('');setCreatedBy('');setProjectNumber('');setSortOrder('newest')}}>Clear Filters</button>
+        </div>
         <div className="list">{!loading && !liveError && filtered.length === 0 && <p>No requests found.</p>}{filtered.map(p=><button key={p.id} className="item" onClick={()=>void openPacket(p)}><span><strong>Job Name:</strong> {p.jobNames}<small style={{display:'block'}}>{p.jobNumbers}</small></span><span className="status-badge">{p.status}</span></button>)}</div></>:
       <><div className="toolbar"><button onClick={()=>setDraft(null)}>Back to requests</button></div><h2>{draft.id?'Field Packet (read-only preview)':'New Form'}</h2><section className="panel"><h3>SharePoint phases</h3>{phaseLoading && <p>Loading phases…</p>}{phaseError && <p role="alert">{phaseError}</p>}{!phaseLoading && !phaseError && phaseItems.length === 0 && <p>No linked phases found.</p>}{phaseItems.map(item => <details key={item.id}><summary>Phase item #{item.id} — {String(item.fields?.Phase ?? item.fields?.Title ?? 'Untitled')}</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify(item.fields ?? {},null,2)}</pre></details>)}<p>Raw SharePoint fields are shown temporarily until the phase schema is verified. Editing and saving remain disabled.</p></section><div className="form"><section className="panel">
         {field('Job Name *',draft.jobNames,v=>patch({jobNames:v}))}
