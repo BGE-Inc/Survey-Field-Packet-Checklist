@@ -37,6 +37,12 @@ routes.MapGet("/packets/{id:int}", async (int id, GraphLists graph, Cancellation
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (HttpRequestException) { return Results.Problem("SharePoint request failed.", statusCode: 502); }
 });
+routes.MapGet("/packets/{id:int}/phases", async (int id, GraphLists graph, CancellationToken ct) =>
+{
+    try { return Results.Json(await graph.ReadPhases(id, ct)); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (HttpRequestException ex) { return Results.Problem("SharePoint phase request failed.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
 routes.MapPost("/packets", () => Results.Problem("Writes disabled pending SharePoint field mapping and authorization review.", statusCode: 503));
 routes.MapPut("/packets/{id:int}", (int id) => Results.Problem("Writes disabled pending SharePoint field mapping and authorization review.", statusCode: 503));
 routes.MapGet("/people", () => Results.StatusCode(501));
@@ -152,4 +158,38 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
 
     public async Task<JsonElement> ReadPacket(int id, CancellationToken ct) =>
         await Get($"{await ListPath(ct)}/{id}?$expand=fields", ct);
+    public async Task<object> ReadPhases(int parentId, CancellationToken ct)
+    {
+        if (parentId <= 0)
+            throw new InvalidOperationException("A positive packet ID is required.");
+
+        var (siteId, _, phasesListId) = await ResolveLists(ct);
+        var items = new List<JsonElement>();
+        string? next = $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(phasesListId)}/items?$expand=fields&$top=100";
+        // Match locally until the SharePoint internal ParentID column name/type is verified.
+        // Avoid an unindexed Graph filter or assuming the field is a lookup.
+        while (next is not null)
+        {
+            var page = await Get(next, ct);
+            foreach (var item in page.GetProperty("value").EnumerateArray())
+            {
+                if (!item.TryGetProperty("fields", out var fields) ||
+                    !fields.TryGetProperty("ParentID", out var parentField))
+                    continue;
+                var value = parentField.ValueKind switch
+                {
+                    JsonValueKind.Number => parentField.ToString(),
+                    JsonValueKind.String => parentField.GetString(),
+                    _ => null
+                };
+                if (int.TryParse(value, out var linkedId) && linkedId == parentId)
+                    items.Add(item.Clone());
+            }
+            next = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
+            if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected Graph pagination URL.");
+        }
+        return new { items, count = items.Count, parentId, readOnly = true };
+    }
+
 }
