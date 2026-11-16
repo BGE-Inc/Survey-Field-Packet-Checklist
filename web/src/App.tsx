@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { Packet, Phase, SurveyTask } from './types';
+import DevViewer from './DevViewer';
 
 const surveyTypes: Record<string, string[]> = {
   Boundary: ['CAT 1A', 'Cat 1B', 'Alta', 'Update', 'Other'],
@@ -20,6 +21,7 @@ const input = (label: string, value: string, onChange: (value: string) => void, 
   <label className="field"><span>{label}</span><input type={type} value={value} onChange={event => onChange(event.target.value)} /></label>;
 
 export default function App() {
+  const [showDev, setShowDev] = useState(false);
   const [packets, setPackets] = useState<Packet[]>(initialPackets);
   const [draft, setDraft] = useState<Packet | null>(null);
   const [search, setSearch] = useState('');
@@ -70,9 +72,10 @@ export default function App() {
     setDraft(null);
     setNotice('Local preview data reset.');
   };
+  if (showDev) return <DevViewer onBack={() => setShowDev(false)} />;
   return <>
     <div className="demo"><strong>LOCAL PREVIEW</strong> — Changes save to this browser only. SharePoint writes and approvals are not connected.</div>
-    <header className="app-header"><div className="brand"><span className="brand-mark">▦</span><span>Survey Field Packet Checklist</span></div><span>Functional prototype</span></header>
+    <header className="app-header"><div className="brand"><span className="brand-mark">▦</span><span>Survey Field Packet Checklist</span></div><button onClick={() => setShowDev(true)}>View DEV SharePoint Data</button></header>
     <main className="page">
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert" style={{ color: '#b42318' }}>{error}</p>}
