@@ -10,7 +10,7 @@ const types: Record<string,string[]> = {
   Topo: ['2D Topo','3D Topo',"TBM's",'E.C.','Staking','Inverts','Trees','BGE Codes','TxDOT Codes','Photogrammetry Imagery/Drone']
 };
 const demo: Packet[] = [{ id: 1, jobNames: 'Sample Survey Request', jobNumbers: 'DEMO-001', status: 'Pending Approval', phases: [{ phaseId: 1, phase: 'Initial Survey', dueDate: new Date().toISOString().slice(0,10), tasks: [{ id: '1', type: 'Topo', subType: '2D Topo', notes: '' }] }] }];
-const blank = (): Packet => ({ id: 0, jobNames: '', jobNumbers: '', status: 'Pending Approval', phases: [] });
+const blank = (): Packet => ({ id: 0, jobNames: '', jobNumbers: '', status: 'Pending Approval', siteAccess: '', comments: '', phases: [] });
 const load = (): Packet[] => { try { const raw=localStorage.getItem('bge-survey-demo'); return raw?JSON.parse(raw):demo; } catch { return demo; } };
 const field = (label:string, value:string, change:(v:string)=>void, type='text') => <label className="field"><span>{label}</span><input type={type} value={value} onChange={e=>change(e.target.value)}/></label>;
 export default function App() {
@@ -47,6 +47,8 @@ export default function App() {
           jobNumbers: String(item.fields?.JobNumbers ?? ''),
           status: String(item.fields?.Status ?? 'Unknown'),
           phases: [],
+          siteAccess: String(item.fields?.SiteAccess ?? ''),
+          comments: String(item.fields?.Comments ?? ''),
           createdBy: String((item.fields?.User as {LookupValue?:string;DisplayName?:string}|undefined)?.LookupValue ?? (item.fields?.User as {DisplayName?:string}|undefined)?.DisplayName ?? item.fields?.UserLookupId ?? '')
         }));
         if (active) { setPackets(mapped); setRawCount(data.count ?? mapped.length); setLiveError(''); }
@@ -96,6 +98,7 @@ export default function App() {
   const patchPhase=(id:number,v:Partial<Phase>)=>patch({phases:draft!.phases.map(p=>p.phaseId===id?{...p,...v}:p)});
   const patchTask=(phase:Phase,task:SurveyTask,v:Partial<SurveyTask>)=>patchPhase(phase.phaseId,{tasks:phase.tasks.map(t=>t.id===task.id?{...t,...v}:t)});
   const addPhase=()=>patch({phases:[...draft!.phases,{phaseId:Math.max(0,...draft!.phases.map(p=>p.phaseId))+1,phase:'',dueDate:new Date().toISOString().slice(0,10),tasks:[]}]});
+  const startNew=()=>{ setDraft(blank());setPhaseItems([]);setPhaseError('');setError(''); };
   const save=()=>{
     if(!draft)return;
     if(!draft.jobNames.trim()||!draft.jobNumbers.trim())return setError('Job name and project number are required.');
@@ -111,13 +114,15 @@ export default function App() {
       <p>Signed in as {account.name ?? account.username}. {loading ? 'Loading SharePoint requests…' : `${rawCount} DEV SharePoint records loaded.`}</p>
       {liveError&&<p role="alert" style={{color:'#b42318'}}>{liveError}</p>}
       {error&&<p role="alert" style={{color:'#b42318'}}>{error}</p>}
-      {!draft?<><div className="toolbar"><label className="field">Search<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Job name or project"/></label><label className="field">Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option>{['Pending Approval','Pending Changes','Approved'].map(s=><option key={s}>{s}</option>)}</select></label><button onClick={()=>{setSearch('');setStatus('')}}>Clear Filters</button></div>
+      {!draft?<><div className="toolbar"><button onClick={startNew}>New Field Packet</button></div><div className="toolbar"><label className="field">Search<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Job name or project"/></label><label className="field">Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option>{['Pending Approval','Pending Changes','Approved'].map(s=><option key={s}>{s}</option>)}</select></label><button onClick={()=>{setSearch('');setStatus('')}}>Clear Filters</button></div>
         <div className="list">{!loading && !liveError && filtered.length === 0 && <p>No requests found.</p>}{filtered.map(p=><button key={p.id} className="item" onClick={()=>void openPacket(p)}><span><strong>Job Name:</strong> {p.jobNames}<small style={{display:'block'}}>{p.jobNumbers}</small></span><span className="status-badge">{p.status}</span></button>)}</div></>:
-      <><div className="toolbar"><button onClick={()=>setDraft(null)}>Back to requests</button></div><h2>{draft.id?'Field Packet (read-only preview)':'New Form'}</h2><section className="panel"><h3>SharePoint phases</h3>{phaseLoading && <p>Loading phases…</p>}{phaseError && <p role="alert">{phaseError}</p>}{!phaseLoading && !phaseError && phaseItems.length === 0 && <p>No linked phases found.</p>}{phaseItems.map(item => <details key={item.id}><summary>Phase item #{item.id} — {String(item.fields?.Phase ?? item.fields?.Title ?? 'Untitled')}</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify(item.fields ?? {},null,2)}</pre></details>)}<p>Raw SharePoint fields are shown temporarily until the phase schema is verified. Editing and saving remain disabled.</p></section><div className="form"><section className="panel">
+      <><div className="toolbar"><button onClick={()=>setDraft(null)}>Back to requests</button></div><h2>{draft.id?'Field Packet (read-only preview)':'New Form (unsaved draft)'}</h2><section className="panel"><h3>SharePoint phases</h3>{phaseLoading && <p>Loading phases…</p>}{phaseError && <p role="alert">{phaseError}</p>}{!phaseLoading && !phaseError && phaseItems.length === 0 && <p>No linked phases found.</p>}{phaseItems.map(item => <details key={item.id}><summary>Phase item #{item.id} — {String(item.fields?.Phase ?? item.fields?.Title ?? 'Untitled')}</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify(item.fields ?? {},null,2)}</pre></details>)}<p>Raw SharePoint fields are shown temporarily until the phase schema is verified. Editing and saving remain disabled.</p></section><div className="form"><section className="panel">
         {field('Job Name *',draft.jobNames,v=>patch({jobNames:v}))}
         {field('Project Number *',draft.jobNumbers,v=>patch({jobNumbers:v}))}
         <p>Project and people lookup integrations will be enabled after Entra ID and BGE data access are configured.</p>
-        {field('Status',draft.status,v=>patch({status:v}))}
+        {draft.id > 0 && field('Status',draft.status,v=>patch({status:v}))}
+        <label className="field"><span>Site Access Info</span><textarea value={draft.siteAccess ?? ''} onChange={e=>patch({siteAccess:e.target.value})} placeholder="Gate code, site contact, access instructions" rows={3}/></label>
+        <label className="field"><span>Comments</span><textarea value={draft.comments ?? ''} onChange={e=>patch({comments:e.target.value})} maxLength={300} rows={3}/></label>
       </section><section className="panel"><div className="toolbar"><h3>Phases</h3><button onClick={addPhase}>Add Phase</button></div>
         {draft.phases.map(phase=><div className="phase" key={phase.phaseId}><div className="toolbar"><strong>Phase {phase.phaseId}</strong><button onClick={()=>patch({phases:draft.phases.filter(p=>p.phaseId!==phase.phaseId)})}>Remove</button></div>
           {field('Phase *',phase.phase,v=>patchPhase(phase.phaseId,{phase:v}))}
