@@ -66,6 +66,13 @@ sealed class SharePointPhaseAttachments(
             throw new InvalidOperationException(
                 $"SharePoint Online delegated permission {scope} requires admin/user consent.");
         }
+        catch (Microsoft.Identity.Client.MsalServiceException ex) when (
+            string.Equals(ex.ErrorCode, "invalid_client", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "The API app registration client credential was rejected. " +
+                "Verify the AzureAd--ClientSecret VALUE in Key Vault and the API app client ID.");
+        }
     }
 
     private string AttachmentPath(int itemId) =>
