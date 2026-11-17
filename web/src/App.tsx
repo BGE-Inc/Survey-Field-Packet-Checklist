@@ -465,10 +465,6 @@ export default function App() {
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
   const [loading, setLoading] = useState(false);
   const [detailLoaded, setDetailLoaded] = useState(false);
-  const [phaseLookupDiagnostics, setPhaseLookupDiagnostics] = useState<{
-    lookupVersion?: string; scanned?: number; matched?: number;
-    linkedChecklistIds?: number[]; unmappedPhaseItemIds?: string[];
-  } | null>(null);
   const openRequest = useRef(0);
   const newlyCreatedChecklistId = useRef<number | null>(null);
   const newlyCreatedPayload = useRef<string | null>(null);
@@ -488,7 +484,7 @@ export default function App() {
   const fetchData = async (path: string): Promise<{ items?: Packet[] }> => {
     const token = await accessToken();
     const response = await fetch(path, { headers: { Authorization: 'Bearer ' + token } });
-    if (!response.ok) throw new Error('Unable to load DEV SharePoint data (HTTP ' + response.status + '). Check that the API is running and has access to the DEV site.');
+    if (!response.ok) throw new Error('Unable to load survey data from SQL (HTTP ' + response.status + '). Check that the API is running and can access the SQL database.');
     return response.json() as Promise<{ items?: Packet[] }>;
   };
   const refresh = async () => {
@@ -503,7 +499,6 @@ export default function App() {
   const open = async (packet: Packet) => {
     const requestId = ++openRequest.current;
     setDetailLoaded(false);
-    setPhaseLookupDiagnostics(null);
     setSelected(packet);
     setLoading(true);
     setError('');
@@ -533,8 +528,7 @@ export default function App() {
         phases: phaseData.items ?? []
       };
       setSelected(fullPacket);
-      setPhaseLookupDiagnostics(null);
-      setDetailLoaded(true);
+        setDetailLoaded(true);
       if (fullPacket.status.trim().toLowerCase() === 'pending changes') {
         // Pending Changes goes directly to the form. All other statuses are
         // view-only; there is no separate Edit Checklist button.
@@ -583,7 +577,7 @@ export default function App() {
         const response = await fetch('/api/survey-task-options', {
           headers: { Authorization: 'Bearer ' + token }, signal: controller.signal
         });
-        if (!response.ok) throw new Error('Survey Task Catalog unavailable (HTTP ' + response.status + '). Check the backend and DEV SharePoint list access.');
+        if (!response.ok) throw new Error('Survey Task Catalog unavailable (HTTP ' + response.status + '). Check the SQL task catalog and backend connection.');
         setTaskOptions(await response.json() as { types: string[]; subtypes: Record<string, string[]> });
         setTaskOptionsError('');
       } catch (e) {
@@ -704,8 +698,8 @@ export default function App() {
         draft.phases.reduce((count, phase) => count + (queuedFileDeletes[phase.phaseId]?.length ?? 0), 0);
       if (fileChanges) {
         // Fail before creating a parent record if attachment credentials or
-        // SharePoint REST permissions are not configured yet.
-        setSaveProgress('Checking SharePoint attachment access…');
+        // Document-library permissions are checked before saving SQL records.
+        setSaveProgress('Checking SharePoint document-library access…');
         const ready = await fetch('/api/attachments/ready', {
           headers: { Authorization: 'Bearer ' + token }
         });
@@ -822,9 +816,9 @@ export default function App() {
   return <>
     <header className="app-header"><div className="brand"><span className="brand-mark">▦</span><span>Survey Field Packet Checklist</span></div><span>{account?.username ?? 'Microsoft sign-in required'}</span></header>
     <main className={account && !draft && !selected ? 'page page-home' : 'page'}>
-      {!account ? <section className="panel"><h1>Survey Field Packet Checklist</h1><p>Sign in to view checklists from the DEV SharePoint lists.</p><button onClick={() => void instance.loginRedirect({ scopes })}>Sign in with Microsoft</button></section> : <>
+      {!account ? <section className="panel"><h1>Survey Field Packet Checklist</h1><p>Sign in to view survey checklists from Azure SQL.</p><button onClick={() => void instance.loginRedirect({ scopes })}>Sign in with Microsoft</button></section> : <>
         {error && <p role="alert" style={{ color: '#b42318' }}>{error}</p>}
-        {loading && <p role="status">Loading SharePoint data…</p>}
+        {loading && <p role="status">Loading survey data…</p>}
 
         {draft ? <>
           <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Cancel</button><h1>{draft.id ? 'Checklist #' + draft.id + ' — Pending Changes' : 'New Field Packet Checklist'}</h1></div>
@@ -985,21 +979,9 @@ export default function App() {
             </section>
             <section className="panel phase-panel">
               <h2>Phases ({detailLoaded ? selected.phases.length : '…'})</h2>
-              {!detailLoaded && <p className="muted">Loading saved phases from SharePoint…</p>}
-              {detailLoaded && selected.phases.length === 0 && <>
-                <p className="muted">No phases were returned for this checklist.</p>
-                {import.meta.env.DEV && <p className="phase-lookup-diagnostics" role="status">
-                  {phaseLookupDiagnostics
-                    ? 'DEV lookup: ' + (phaseLookupDiagnostics.lookupVersion ?? 'unknown version') +
-                      ' · Scanned ' + (phaseLookupDiagnostics.scanned ?? '?') + ' phase rows' +
-                      ' · Linked checklist IDs: ' +
-                      (phaseLookupDiagnostics.linkedChecklistIds?.join(', ') || 'none') +
-                      (phaseLookupDiagnostics.unmappedPhaseItemIds?.length
-                        ? ' · Unmapped phase rows: ' + phaseLookupDiagnostics.unmappedPhaseItemIds.join(', ')
-                        : '')
-                    : 'DEV lookup: backend did not return diagnostics. Verify the latest API is running on port 5000.'}
-                </p>}
-              </>}
+              {!detailLoaded && <p className="muted">Loading saved phases from SQL…</p>}
+              {detailLoaded && selected.phases.length === 0 &&
+                <p className="muted">No phases have been added to this checklist.</p>}
               {detailLoaded && selected.phases.map(phase => <div className="phase phase-card" key={phase.phaseId}>
                 <div className="phase-readonly-heading">
                   <strong>Phase {phase.phaseId}: {phase.phase || 'Unnamed phase'}</strong>
