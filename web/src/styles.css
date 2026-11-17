@@ -112,3 +112,13 @@ button.checklist-save-button:not(.item){min-width:184px;min-height:42px;padding:
 }
 
 .checklist-form-footer-error{color:#b42318;font-weight:600;line-height:1.4}
+
+
+/* Keep survey Type/Sub Type rows compact; search appears only inside open menus. */
+.catalog-combo .catalog-control{flex-wrap:nowrap;overflow:hidden;min-height:41px;cursor:pointer}
+.catalog-combo .catalog-control:focus-visible{outline:2px solid #0078d4;outline-offset:1px}
+.catalog-combo .catalog-chip{max-width:100%;flex:0 1 auto}
+.catalog-combo .catalog-placeholder{font-size:13px;color:#605e5c;font-weight:400;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-left:5px}
+.catalog-search-header{position:sticky;top:0;z-index:1;padding:8px;background:#fff;border-bottom:1px solid #edebe9}
+.catalog-search-header input{display:block;width:100%;min-width:0;min-height:35px;border:1px solid #8a8886;border-radius:3px;background:#fff;color:#242424;padding:8px 10px;font-size:13px;font-weight:400}
+.catalog-search-header input:focus-visible{outline:2px solid #0078d4;outline-offset:1px}
