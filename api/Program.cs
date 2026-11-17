@@ -5,6 +5,7 @@ using Azure.Core;
 using Azure.Identity;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Identity.Web;
+using Microsoft.Data.SqlClient;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -28,6 +29,7 @@ builder.Services.AddHttpClient("graph", client =>
     client.Timeout = TimeSpan.FromSeconds(30);
 });
 builder.Services.AddSingleton<GraphLists>();
+builder.Services.AddSingleton<ProjectLookup>();
 var app = builder.Build();
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -68,7 +70,12 @@ routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload, GraphList
     catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the save operation.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
 routes.MapGet("/people", () => Results.StatusCode(501));
-routes.MapGet("/projects", () => Results.StatusCode(501));
+routes.MapGet("/projects", async (string? search, ProjectLookup lookup, CancellationToken ct) =>
+{
+    try { return Results.Ok(await lookup.Search(search, ct)); }
+    catch (SqlException) { return Results.Problem("Unable to query the project database.", statusCode: 502); }
+    catch (InvalidOperationException) { return Results.Problem("Project lookup configuration is missing.", statusCode: 503); }
+});
 app.MapFallbackToFile("index.html");
 app.Run();
 
@@ -289,4 +296,50 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
         return new { id, saved = true };
     }
 
+}
+
+sealed class ProjectLookup(IConfiguration config)
+{
+    public async Task<object> Search(string? search, CancellationToken ct)
+    {
+        var server = config["ProjectSql:Server"] ?? throw new InvalidOperationException("Project SQL server missing.");
+        var database = config["ProjectSql:Database"] ?? throw new InvalidOperationException("Project SQL database missing.");
+        // Key Vault names: bgeazrpowerapps--Username / bgeazrpowerapps--Password
+        var username = config["bgeazrpowerapps:Username"] ?? throw new InvalidOperationException("Project SQL username missing.");
+        var password = config["bgeazrpowerapps:Password"] ?? throw new InvalidOperationException("Project SQL password missing.");
+        var builder = new SqlConnectionStringBuilder
+        {
+            DataSource = server,
+            InitialCatalog = database,
+            UserID = username,
+            Password = password,
+            Encrypt = true,
+            TrustServerCertificate = false,
+            ConnectTimeout = 15
+        };
+        var projects = new List<object>();
+        await using var connection = new SqlConnection(builder.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT TOP (50) WBS1, Name
+            FROM [ldw].[DimProjectHeader]
+            WHERE Status = 'Active'
+              AND (@search = '' OR WBS1 LIKE @prefix OR Name LIKE @contains)
+            ORDER BY WBS1
+            """;
+        var query = (search ?? "").Trim();
+        if (query.Length > 100) query = query[..100];
+        command.Parameters.Add("@search", System.Data.SqlDbType.NVarChar, 100).Value = query;
+        command.Parameters.Add("@prefix", System.Data.SqlDbType.NVarChar, 110).Value = query + "%";
+        command.Parameters.Add("@contains", System.Data.SqlDbType.NVarChar, 210).Value = "%" + query + "%";
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            projects.Add(new
+            {
+                projectNumber = reader.IsDBNull(0) ? "" : reader.GetValue(0).ToString(),
+                projectName = reader.IsDBNull(1) ? "" : reader.GetValue(1).ToString()
+            });
+        return projects;
+    }
 }
