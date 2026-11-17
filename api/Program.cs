@@ -164,68 +164,6 @@ record PacketWrite(string JobNames, string JobNumbers, string? SiteAccess, strin
 
 sealed class ProjectLookup(IConfiguration config)
 {
-    // Match saved SharePoint person emails against UKG's employee directory.
-    // Do not filter to active employees: older checklists can reference people
-    // who have subsequently left the company.
-    public async Task<Dictionary<string, string>> ResolveEmployeeNamesByEmail(
-        IEnumerable<string> userEmails, CancellationToken ct)
-    {
-        var emails = userEmails
-            .Select(email => email.Trim().ToLowerInvariant())
-            .Where(email => email.Length is > 2 and <= 320 && email.Contains('@'))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (emails.Length == 0) return names;
-
-        var connectionInfo = new SqlConnectionStringBuilder
-        {
-            DataSource = config["ProjectSql:Server"] ?? throw new InvalidOperationException("SQL server missing."),
-            InitialCatalog = config["ProjectSql:Database"] ?? throw new InvalidOperationException("SQL database missing."),
-            UserID = config["bgeazrpowerapps:Username"] ?? throw new InvalidOperationException("SQL username missing."),
-            Password = config["bgeazrpowerapps:Password"] ?? throw new InvalidOperationException("SQL password missing."),
-            Encrypt = true, TrustServerCertificate = false, ConnectTimeout = 15
-        };
-        await using var connection = new SqlConnection(connectionInfo.ConnectionString);
-        await connection.OpenAsync(ct);
-        foreach (var batch in emails.Chunk(150))
-        {
-            await using var command = connection.CreateCommand();
-            var parameters = new List<string>(batch.Length);
-            for (var index = 0; index < batch.Length; index++)
-            {
-                var parameter = "@email" + index;
-                parameters.Add(parameter);
-                command.Parameters.Add(parameter, System.Data.SqlDbType.NVarChar, 320).Value = batch[index];
-            }
-
-            command.CommandText = $"""
-                WITH EmployeeMatches AS (
-                    SELECT LOWER(LTRIM(RTRIM(email))) AS Email,
-                           LTRIM(RTRIM(fullName)) AS FullName,
-                           ROW_NUMBER() OVER (
-                               PARTITION BY LOWER(LTRIM(RTRIM(email)))
-                               ORDER BY snapshotDate DESC
-                           ) AS RowNum
-                    FROM [ukg].[Employee]
-                    WHERE LOWER(LTRIM(RTRIM(email))) IN ({string.Join(", ", parameters)})
-                      AND NULLIF(LTRIM(RTRIM(fullName)), '') IS NOT NULL
-                )
-                SELECT Email, FullName
-                FROM EmployeeMatches
-                WHERE RowNum = 1
-                """;
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-            {
-                var email = reader.GetString(0);
-                var name = reader.GetString(1);
-                if (!string.IsNullOrWhiteSpace(name)) names[email] = name;
-            }
-        }
-        return names;
-    }
-
     public async Task<object> SearchEmployees(string? search, CancellationToken ct)
     {
         var term = (search ?? "").Trim();
