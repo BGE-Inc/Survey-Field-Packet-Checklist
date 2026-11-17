@@ -445,6 +445,7 @@ export default function App() {
   const [selected, setSelected] = useState<Packet | null>(null);
   const [draft, setDraft] = useState<Packet | null>(null);
   const [collapsedPhaseIds, setCollapsedPhaseIds] = useState<number[]>([]);
+  const [expandedDetailPhaseIds, setExpandedDetailPhaseIds] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
   const [stagedAttachments, setStagedAttachments] = useState<PhaseFileQueue>({});
   const [queuedFileDeletes, setQueuedFileDeletes] = useState<PhaseFileDeletes>({});
@@ -546,7 +547,8 @@ export default function App() {
         phases: phaseData.items ?? []
       };
       setSelected(fullPacket);
-        setDetailLoaded(true);
+      setExpandedDetailPhaseIds(fullPacket.phases.length ? [fullPacket.phases[0].phaseId] : []);
+      setDetailLoaded(true);
       if (fullPacket.status.trim().toLowerCase() === 'pending changes') {
         // Pending Changes goes directly to the form. All other statuses are
         // view-only; there is no separate Edit Checklist button.
@@ -1145,9 +1147,16 @@ export default function App() {
                 {!detailLoaded && <p className="muted">Loading saved phases from SQL…</p>}
                 {detailLoaded && selected.phases.length === 0 &&
                   <div className="detail-phase-empty">No phases have been added to this checklist.</div>}
-                {detailLoaded && selected.phases.map((phase, index) =>
-                  <details key={phase.phaseId} className="detail-phase-card" defaultOpen={index === 0}>
-                    <summary className="detail-phase-summary">
+                {detailLoaded && selected.phases.map(phase =>
+                  <div key={phase.phaseId} className={'detail-phase-card' +
+                    (expandedDetailPhaseIds.includes(phase.phaseId) ? ' is-expanded' : '')}>
+                    <button type="button" className="detail-phase-summary"
+                      aria-expanded={expandedDetailPhaseIds.includes(phase.phaseId)}
+                      aria-controls={'detail-phase-content-' + phase.phaseId}
+                      onClick={() => setExpandedDetailPhaseIds(current =>
+                        current.includes(phase.phaseId)
+                          ? current.filter(id => id !== phase.phaseId)
+                          : [...current, phase.phaseId])}>
                       <span className="phase-index" aria-hidden="true">{String(phase.phaseId).padStart(2, '0')}</span>
                       <span className="detail-phase-summary-text">
                         <strong>{phase.phase || 'Unnamed phase'}</strong>
@@ -1155,8 +1164,9 @@ export default function App() {
                           {phase.dueDate ? ' · Due ' + phase.dueDate : ''}</small>
                       </span>
                       <span className="detail-phase-chevron" aria-hidden="true">⌄</span>
-                    </summary>
-                    <div className="detail-phase-body">
+                    </button>
+                    {expandedDetailPhaseIds.includes(phase.phaseId) &&
+                    <div className="detail-phase-body" id={'detail-phase-content-' + phase.phaseId}>
                       <section className="detail-phase-section" aria-label={'Survey tasks for ' + (phase.phase || 'phase ' + phase.phaseId)}>
                         <div className="detail-phase-section-heading">
                           <h3>Survey tasks</h3>
@@ -1174,8 +1184,8 @@ export default function App() {
                         </div> : <p className="muted">No survey tasks have been added.</p>}
                       </section>
                       <ReadOnlyPhaseAttachments packetId={selected.id} phaseId={phase.phaseId} token={accessToken}/>
-                    </div>
-                  </details>)}
+                    </div>}
+                  </div>)}
               </div>
             </section>
           </div>
