@@ -34,7 +34,11 @@ function PeoplePicker({ label, multiple = false, value, onChange, token }: { lab
         const response = await fetch('/api/people?search=' + encodeURIComponent(query), {
           headers: { Authorization: 'Bearer ' + access }, signal: controller.signal
         });
-        if (!response.ok) throw new Error('Employee search unavailable (HTTP ' + response.status + ')');
+        if (!response.ok) {
+          if (response.status === 501)
+            throw new Error('The running API is outdated. Stop the old backend, pull the latest feature branch, and restart the API on port 5000.');
+          throw new Error('Employee search unavailable (HTTP ' + response.status + ').');
+        }
         setResults(await response.json() as Person[]);
         setMessage('');
       } catch (error) {
