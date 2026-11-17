@@ -245,6 +245,26 @@ sealed class SurveyDocumentLibrary(
         return results;
     }
 
+    public async Task<bool> PhaseHasDocuments(int sqlPhaseRowId, CancellationToken ct)
+    {
+        var library = await ResolveLibrary(ct);
+        var drive = Drive(library);
+        var parent = await GetFolder(
+            $"{drive}/root:/{Uri.EscapeDataString(_folderName)}", ct);
+        if (parent is null) return false;
+        var parentId = Text(parent.Value, "id")
+            ?? throw new InvalidOperationException("Document folder is missing an ID.");
+        var phaseFolder = await GetFolder(
+            $"{drive}/items/{Uri.EscapeDataString(parentId)}:/{Uri.EscapeDataString(PhaseFolder(sqlPhaseRowId))}", ct);
+        if (phaseFolder is null) return false;
+        var folderId = Text(phaseFolder.Value, "id")
+            ?? throw new InvalidOperationException("Phase document folder is missing an ID.");
+        var children = await Get(
+            $"{drive}/items/{Uri.EscapeDataString(folderId)}/children?$top=1", ct);
+        return children.TryGetProperty("value", out var files) &&
+            files.ValueKind == JsonValueKind.Array && files.GetArrayLength() > 0;
+    }
+
     public async Task CheckReady(CancellationToken ct)
     {
         var library = await ResolveLibrary(ct);
