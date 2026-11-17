@@ -76,6 +76,7 @@ routes.MapPost("/packets", async (PacketWrite payload, GraphLists graph, Cancell
 routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload, GraphLists graph, CancellationToken ct) =>
 {
     try { return Results.Json(await graph.SavePacket(id, payload, ct)); }
+    catch (ChecklistNotEditableException ex) { return Results.Conflict(new { error = ex.Message }); }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the save operation.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
@@ -115,6 +116,8 @@ routes.MapGet("/projects", async (string? search, ProjectLookup lookup, Cancella
 });
 app.MapFallbackToFile("index.html");
 app.Run();
+
+sealed class ChecklistNotEditableException(string message) : Exception(message);
 
 record TaskWrite(string Type, string SubType, string Notes);
 record PhaseWrite(int PhaseId, string Phase, string? DueDate, List<TaskWrite>? Tasks);
@@ -627,6 +630,19 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
             (p.Tasks ?? []).Any(t => string.IsNullOrWhiteSpace(t.Type) ||
                 t.Type.Length > 200 || (t.SubType?.Length ?? 0) > 200 || (t.Notes?.Length ?? 0) > 4000)))
             throw new ArgumentException("Each survey row requires a Type; a phase can have up to 100 rows.");
+
+        // Always check live SharePoint status before allowing edits.
+        // Do not rely on the status cached in the web application.
+        if (id.HasValue)
+        {
+            var live = await ReadPacket(id.Value, ct);
+            var itemFields = live.GetProperty("fields");
+            var currentStatus = itemFields.TryGetProperty("Status", out var statusValue)
+                ? statusValue.ToString().Trim() : "";
+            if (!string.Equals(currentStatus, "Pending Changes", StringComparison.OrdinalIgnoreCase))
+                throw new ChecklistNotEditableException(
+                    $"Checklist #{id.Value} has status '{currentStatus}'. Only 'Pending Changes' checklists can be edited.");
+        }
 
         var (siteId, _, phaseListId) = await ResolveLists(ct);
         // Resolve all SQL-selected users before modifying the checklist.
