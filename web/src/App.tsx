@@ -179,11 +179,14 @@ function CatalogCombo({ label, value, options, onChange, disabled = false }: {
   const [search, setSearch] = useState('');
   const [active, setActive] = useState(0);
   const root = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const id = useId();
   const filtered = options.filter(option => option.toLowerCase().includes(search.trim().toLowerCase()));
+
   useEffect(() => {
     if (!open) return;
+    searchInput.current?.focus();
     const outside = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -191,44 +194,79 @@ function CatalogCombo({ label, value, options, onChange, disabled = false }: {
     return () => document.removeEventListener('pointerdown', outside);
   }, [open]);
   useEffect(() => { setActive(0); }, [search, options.length]);
-  const choose = (option: string) => { onChange(option); setSearch(''); setOpen(false); };
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Escape') { setOpen(false); return; }
+
+  const openMenu = () => {
+    if (disabled) return;
+    setSearch('');
+    setActive(0);
+    setOpen(true);
+  };
+  const closeMenu = () => {
+    setOpen(false);
+    setSearch('');
+    trigger.current?.focus();
+  };
+  const choose = (option: string) => {
+    onChange(option);
+    closeMenu();
+  };
+  const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Escape') { event.preventDefault(); closeMenu(); }
     if (event.key === 'ArrowDown') {
-      event.preventDefault(); setOpen(true); setActive(index => filtered.length ? Math.min(index + 1, filtered.length - 1) : 0);
+      event.preventDefault();
+      setActive(index => filtered.length ? Math.min(index + 1, filtered.length - 1) : 0);
     }
-    if (event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); setActive(index => Math.max(0, index - 1)); }
-    if (event.key === 'Enter' && open && filtered[active]) { event.preventDefault(); choose(filtered[active]); }
-    if (event.key === 'Backspace' && !search && value) onChange('');
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActive(index => Math.max(0, index - 1));
+    }
+    if (event.key === 'Enter' && filtered[active]) {
+      event.preventDefault();
+      choose(filtered[active]);
+    }
   };
   return <div className="field catalog-combo" ref={root}>
-    <label className="phase-mobile-label" htmlFor={id}>{label}</label>
-    <div className={'picker-control catalog-control' + (disabled ? ' catalog-disabled' : '')}
-      onClick={() => { if (!disabled) { input.current?.focus(); setOpen(true); } }}>
-      {value && <span className="picker-chip catalog-chip" title={value}>
+    <label className="phase-mobile-label" id={id + '-label'}>{label}</label>
+    <div ref={trigger}
+      className={'picker-control catalog-control' + (disabled ? ' catalog-disabled' : '')}
+      role="combobox" tabIndex={disabled ? -1 : 0} aria-disabled={disabled}
+      aria-label={value ? label + ': ' + value : 'Select ' + label}
+      aria-expanded={open && !disabled} aria-haspopup="listbox"
+      aria-controls={id + '-options'}
+      onClick={() => { if (!open) openMenu(); }}
+      onKeyDown={event => {
+        if (event.target !== event.currentTarget || disabled) return;
+        if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
+          event.preventDefault();
+          openMenu();
+        }
+        if (event.key === 'Escape') { event.preventDefault(); closeMenu(); }
+      }}>
+      {value ? <span className="picker-chip catalog-chip" title={value}>
         <span>{value}</span>
         <button type="button" className="picker-chip-remove" aria-label={'Clear ' + label}
           disabled={disabled} onClick={event => {
-            event.stopPropagation(); onChange(''); setSearch(''); input.current?.focus(); setOpen(true);
+            event.stopPropagation();
+            onChange('');
+            openMenu();
           }}>×</button>
-      </span>}
-      <input id={id} ref={input} type="text" role="combobox" aria-label={label}
-        aria-expanded={open && !disabled} aria-controls={id + '-options'}
-        aria-activedescendant={open && filtered[active] ? id + '-option-' + active : undefined}
-        aria-autocomplete="list" autoComplete="off" disabled={disabled}
-        placeholder={value ? 'Search another' : 'Select ' + label}
-        value={search} onFocus={() => setOpen(true)}
-        onChange={event => { setSearch(event.target.value); setOpen(true); }}
-        onKeyDown={onKeyDown}/>
-      <button type="button" className="picker-chevron" aria-label={'Open ' + label + ' options'}
+      </span> : <span className="catalog-placeholder">Select {label}</span>}
+      <button type="button" className="picker-chevron" aria-label={open ? 'Close ' + label + ' options' : 'Open ' + label + ' options'}
         aria-expanded={open && !disabled} disabled={disabled}
         onClick={event => {
           event.stopPropagation();
-          if (open) setOpen(false);
-          else { setOpen(true); input.current?.focus(); }
+          if (open) closeMenu();
+          else openMenu();
         }}>▾</button>
     </div>
-    {open && !disabled && <div className="picker-options catalog-options" id={id + '-options'} role="listbox">
+    {open && !disabled && <div className="picker-options catalog-options" id={id + '-options'} role="listbox"
+      aria-label={label + ' options'}>
+      <div className="catalog-search-header">
+        <input ref={searchInput} type="search" aria-label={'Search ' + label}
+          placeholder={'Search ' + label + '…'} autoComplete="off"
+          value={search} onChange={event => setSearch(event.target.value)}
+          onKeyDown={onSearchKeyDown}/>
+      </div>
       {filtered.length ? filtered.map((option, index) =>
         <div key={option} id={id + '-option-' + index} role="option" title={option}
           aria-selected={value === option}
