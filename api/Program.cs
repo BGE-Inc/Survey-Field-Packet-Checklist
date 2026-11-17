@@ -251,38 +251,58 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
     public async Task<JsonElement> ReadPacketForDisplay(int id, CancellationToken ct)
     {
         var item = await ReadPacket(id, ct);
-        try
-        {
-            var selected = await Get(
-                $"{await ListPath(ct)}/{id}?$expand=fields($select=User,RPLSs,SecondaryApprover,Techs)", ct);
-            if (!selected.TryGetProperty("fields", out var extraFields) ||
-                extraFields.ValueKind != JsonValueKind.Object ||
-                !item.TryGetProperty("fields", out var originalFields))
-                return item;
+        if (!item.TryGetProperty("fields", out var originalFields) ||
+            originalFields.ValueKind != JsonValueKind.Object)
+            return item;
 
-            var result = new Dictionary<string, JsonElement>();
-            foreach (var property in item.EnumerateObject())
-                result[property.Name] = property.Value.Clone();
+        var listItemPath = $"{await ListPath(ct)}/{id}";
+        var fields = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in originalFields.EnumerateObject())
+            fields[field.Name] = field.Value.Clone();
 
-            var values = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
-            foreach (var property in originalFields.EnumerateObject())
-                values[property.Name] = property.Value.Clone();
-            foreach (var property in extraFields.EnumerateObject())
-                values[property.Name] = property.Value.Clone();
-
-            result["fields"] = JsonSerializer.SerializeToElement(values);
-            return JsonSerializer.SerializeToElement(result);
-        }
-        catch (HttpRequestException ex) when (
+        static bool IsLookupUnsupported(HttpRequestException ex) =>
             ex.StatusCode == HttpStatusCode.BadRequest ||
             ex.StatusCode == HttpStatusCode.Forbidden ||
-            ex.StatusCode == HttpStatusCode.NotFound)
+            ex.StatusCode == HttpStatusCode.NotFound;
+
+        async Task<bool> MergeLookupNames(string select)
         {
-            // Older tenants may not support expanding these lookup columns.
-            // Fall back to the regular item fields and site user directory.
-            return item;
+            try
+            {
+                var expanded = await Get(
+                    $"{listItemPath}?$expand=fields($select={select})", ct);
+                if (!expanded.TryGetProperty("fields", out var lookupFields) ||
+                    lookupFields.ValueKind != JsonValueKind.Object)
+                    return false;
+                var added = false;
+                foreach (var field in lookupFields.EnumerateObject())
+                {
+                    if (field.Value.ValueKind == JsonValueKind.Null) continue;
+                    fields[field.Name] = field.Value.Clone();
+                    added = true;
+                }
+                return added;
+            }
+            catch (HttpRequestException ex) when (IsLookupUnsupported(ex))
+            {
+                return false;
+            }
         }
+
+        // Graph can return display names for person columns when explicitly
+        // selected. Some sites reject one invalid column in a combined
+        // expansion, so fall back to requesting each field independently.
+        if (!await MergeLookupNames("User,RPLSs,SecondaryApprover,Techs"))
+            foreach (var name in new[] { "User", "RPLSs", "SecondaryApprover", "Techs" })
+                await MergeLookupNames(name);
+
+        var output = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in item.EnumerateObject())
+            output[field.Name] = field.Value.Clone();
+        output["fields"] = JsonSerializer.SerializeToElement(fields);
+        return JsonSerializer.SerializeToElement(output);
     }
+
     // Number columns from SharePoint may be serialized by Graph as 39,
     // 39.0, "39", or "39.000000". int.TryParse incorrectly rejects
     // decimal-formatted whole numbers, hiding otherwise valid phases.
