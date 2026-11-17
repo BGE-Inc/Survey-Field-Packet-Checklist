@@ -249,13 +249,21 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
             var page = await Get(next, ct);
             foreach (var item in page.GetProperty("value").EnumerateArray())
             {
-                if (!item.TryGetProperty("fields", out var fields) ||
-                    !fields.TryGetProperty("ParentID", out var parentField))
-                    continue;
-                var value = parentField.ValueKind switch
+                if (!item.TryGetProperty("fields", out var fields)) continue;
+                // SharePoint parent IDs are normally scalar Number fields.
+                // Tolerate alternate casing and a LookupId representation for
+                // migrated lists rather than silently hiding valid phases.
+                var parentField = fields.EnumerateObject().FirstOrDefault(field =>
+                    string.Equals(field.Name, "ParentID", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(field.Name, "ParentIDLookupId", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(field.Name, "ParentId", StringComparison.OrdinalIgnoreCase));
+                if (parentField.Name is null) continue;
+                var rawParent = parentField.Value;
+                var value = rawParent.ValueKind switch
                 {
-                    JsonValueKind.Number => parentField.ToString(),
-                    JsonValueKind.String => parentField.GetString(),
+                    JsonValueKind.Number or JsonValueKind.String => rawParent.ToString(),
+                    JsonValueKind.Object when rawParent.TryGetProperty("LookupId", out var lookup)
+                        => lookup.ToString(),
                     _ => null
                 };
                 if (int.TryParse(value, out var linkedId) && linkedId == parentId)
