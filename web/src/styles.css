@@ -144,3 +144,22 @@ button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
 .phase-attachment-file a.phase-staged-link{color:#742774;text-decoration:underline;text-underline-offset:2px;font-weight:600;cursor:pointer}
 .phase-attachment-file a.phase-staged-link:hover{color:#5b1d5b}
 .phase-attachment-file a.phase-staged-link:focus-visible{outline:2px solid #0078d4;outline-offset:2px}
+
+
+/* Checklist detail view: phases visible in read-only mode */
+.checklist-readonly-note{font-size:12px;margin-left:auto}
+.phase-readonly-heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.phase-readonly-heading strong{font-size:15px;color:#102653}
+.phase-readonly-heading span{font-size:13px;color:#605e5c}
+.phase-card h3{font-size:14px;color:#102653;margin:5px 0 0}
+.phase-readonly-tasks{display:grid;gap:0;border:1px solid #edebe9;border-radius:3px;overflow:hidden}
+.phase-readonly-task-head,.phase-readonly-task{display:grid;grid-template-columns:minmax(120px,1fr) minmax(150px,2fr) minmax(130px,1.25fr);gap:10px;padding:10px 12px;font-size:13px}
+.phase-readonly-task-head{background:#f3f2f1;color:#102653}
+.phase-readonly-task{border-top:1px solid #edebe9;overflow-wrap:anywhere;line-height:1.5}
+.phase-readonly-attachments{display:flex;flex-direction:column;align-items:flex-start;gap:8px;border-top:1px solid #edebe9;padding-top:12px;font-size:13px}
+.phase-readonly-attachments a{color:#742774;overflow-wrap:anywhere;text-decoration:underline}
+@media(max-width:700px){
+  .phase-readonly-task-head{display:none}
+  .phase-readonly-task{grid-template-columns:1fr}
+  .checklist-readonly-note{width:100%;margin-left:0}
+}
