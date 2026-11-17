@@ -83,6 +83,14 @@ routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload, GraphList
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the save operation.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
+routes.MapGet("/attachments/ready", async (SharePointPhaseAttachments attachments, CancellationToken ct) =>
+{
+    try { await attachments.CheckReady(ct); return Results.Ok(new { ready = true }); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (HttpRequestException ex) { return Results.Problem(
+        "The signed-in employee cannot access the DEV SharePoint Phases list attachments. Verify SharePoint Online delegated permissions and site access.",
+        statusCode: ex.StatusCode == HttpStatusCode.Forbidden || ex.StatusCode == HttpStatusCode.Unauthorized ? 403 : 502); }
+});
 routes.MapGet("/packets/{id:int}/phases/{phaseId:int}/attachments", async (int id, int phaseId, SharePointPhaseAttachments attachments, CancellationToken ct) =>
 {
     try { return Results.Ok(await attachments.ListAttachments(id, phaseId, ct)); }
