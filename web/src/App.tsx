@@ -97,7 +97,7 @@ function PeoplePicker({ label, multiple = false, value, onChange, token }: { lab
         : query.trim().length < 2 ? <div className="picker-info">Type at least 2 characters to find employees.</div>
         : matches.length ? matches.map((person, index) =>
           <div role="option" id={listId + '-' + index} aria-selected={false}
-            key={person.number || person.email} className={'picker-option'} + (active === index ? ' active' : '')}
+            key={person.number || person.email} className={'picker-option' + (active === index ? ' active' : '')}
             onMouseDown={event => event.preventDefault()} onClick={() => choose(person)}>
             <strong>{person.displayName}</strong><span>{person.email}</span>
           </div>)
