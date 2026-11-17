@@ -100,7 +100,7 @@ type PhaseFileQueue = Record<number, StagedAttachment[]>;
 type PhaseFileDeletes = Record<number, string[]>;
 
 function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnstage,
-  pendingDeletes, onToggleDelete, saving, token }: {
+  pendingDeletes, onToggleDelete, saving, token, revision }: {
   packetId: number;
   phaseId: number;
   canLoad: boolean;
@@ -111,6 +111,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
   onToggleDelete: (phaseId: number, fileId: string) => void;
   saving: boolean;
   token: () => Promise<string>;
+  revision: number;
 }) {
   const [files, setFiles] = useState<PhaseFile[]>([]);
   const [loading, setLoading] = useState(false);
@@ -140,7 +141,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
     };
     void load();
     return () => controller.abort();
-  }, [packetId, phaseId, canLoad]);
+  }, [packetId, phaseId, canLoad, revision]);
 
   const stageFiles = (selected: FileList | null) => {
     if (!selected?.length) return;
