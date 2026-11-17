@@ -206,7 +206,8 @@ sealed class SurveyDocumentLibrary(
             fields.ValueKind != JsonValueKind.Object ||
             !fields.TryGetProperty(field, out var value))
             return false;
-        return (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var n) && n == rowId) ||
+        return (value.ValueKind == JsonValueKind.Number &&
+                value.TryGetDecimal(out var numeric) && numeric == rowId) ||
                (value.ValueKind == JsonValueKind.String &&
                 decimal.TryParse(value.GetString(), System.Globalization.NumberStyles.Number,
                     System.Globalization.CultureInfo.InvariantCulture, out var parsed) &&
