@@ -44,6 +44,16 @@ The task catalog table is initially empty. If the Survey Type dropdown says **No
 
 Existing `/api/packets`, `/api/packets/{id}`, `/api/packets/{id}/phases`, `/api/survey-task-options`, `/api/people`, `/api/projects`, and phase attachment routes are retained, but checklist, phase, and catalog data no longer read/write any SharePoint lists.
 
+## Power Automate approval handoff (DEV)
+
+The checklist editor deliberately starts an approval **only after the SQL transaction, all SharePoint uploads, and attachment deletions finish successfully**. Once files are saved, React calls the authenticated backend `POST /api/packets/{id}/submit`; the C# backend POSTs the checklist ID to a Power Automate **When an HTTP request is received** trigger using the Graph app's service principal credentials. The trigger must restrict access to that service principal.
+
+**Before enabling**, run `api/sql/add-approval-dispatch-columns.sql` against the existing checklist table. The extra dispatch status, ID, and timestamp columns guard against duplicate approvals and ambiguous network retries. No new application tables or indexes are added.
+
+Configuration: keep `ApprovalWorkflow:Enabled` set to `false` until you've created the DEV HTTP-triggered flow and stored its trigger URL in Key Vault as `ApprovalWorkflow--TriggerUrl`. Then enable and restart the API. When disabled, checklists still save, but **no Teams approval is created**.
+
+See [DEV Power Automate flow setup](docs/power-automate-approval-flow.md) for the exact trigger schema, OAuth settings, early HTTP 202 response, SQL actions, Teams approval response handling, and smoke tests. This first pass handles **new submissions only**; resubmissions and production-grade recovery/queuing remain future work.
+
 ## SharePoint document library
 
 Phase attachments are stored in a SharePoint **document library**, not list item Attachments.
