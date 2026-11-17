@@ -1,7 +1,4 @@
 using System.Net;
-using System.Net.Http.Headers;
-using System.Text.Json;
-using Azure.Core;
 using Azure.Identity;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Identity.Web;
@@ -21,19 +18,16 @@ else if (builder.Environment.IsDevelopment())
     throw new InvalidOperationException("KeyVault:Uri is required in development configuration.");
 }
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"))
-    .EnableTokenAcquisitionToCallDownstreamApi()
-    .AddInMemoryTokenCaches();
+    .AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
 builder.Services.AddAuthorization();
 builder.Services.AddHttpClient("graph", client =>
 {
     client.BaseAddress = new Uri("https://graph.microsoft.com/v1.0/");
-    client.Timeout = TimeSpan.FromSeconds(30);
+    client.Timeout = TimeSpan.FromMinutes(3);
 });
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<SurveySqlStore>();
 builder.Services.AddScoped<SurveyDocumentLibrary>();
-builder.Services.AddHttpClient("sharepoint", client => client.Timeout = TimeSpan.FromMinutes(3));
 builder.Services.AddSingleton<ProjectLookup>();
 var app = builder.Build();
 app.UseDefaultFiles();
