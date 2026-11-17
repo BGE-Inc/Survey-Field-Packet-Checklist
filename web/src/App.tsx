@@ -3,7 +3,7 @@ import { useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { scopes } from './auth';
 import { mapPacket, mapPhases, type GraphItem } from './sharepoint';
-import type { Packet, Phase, Person } from './types';
+import type { Packet, Phase, Person, SurveyTask } from './types';
 
 function PeoplePicker({ label, multiple = false, value, onChange, token }: { label: string; multiple?: boolean; value: Person[]; onChange: (people: Person[]) => void; token: () => Promise<string> }) {
   const [query, setQuery] = useState('');
@@ -178,6 +178,9 @@ export default function App() {
   const [projectLookupLoading, setProjectLookupLoading] = useState(false);
   const [projectOptions, setProjectOptions] = useState<ProjectOption[]>([]);
   const [projectLookupError, setProjectLookupError] = useState('');
+  const [taskOptions, setTaskOptions] = useState<{ types: string[]; subtypes: Record<string, string[]> }>({ types: [], subtypes: {} });
+  const [taskOptionsError, setTaskOptionsError] = useState('');
+
   const [search, setSearch] = useState('');
   const [createdBy, setCreatedBy] = useState('');
   const [projectNumber, setProjectNumber] = useState('');
@@ -244,6 +247,44 @@ export default function App() {
     if (!draft?.id || projectModeTouched || projectLookupLoading || projectLookupError || !projectOptions.length) return;
     if (projectOptions.some(p => p.projectNumber === draft.jobNumbers)) setProjectMode('existing');
   }, [projectOptions, projectModeTouched, draft?.id, draft?.jobNumbers, projectLookupLoading, projectLookupError]);
+  useEffect(() => {
+    if (!draft || !account) return;
+    const controller = new AbortController();
+    const loadTaskOptions = async () => {
+      try {
+        const token = await accessToken();
+        if (controller.signal.aborted) return;
+        const response = await fetch('/api/survey-task-options', {
+          headers: { Authorization: 'Bearer ' + token }, signal: controller.signal
+        });
+        if (!response.ok) throw new Error('Survey type suggestions unavailable (HTTP ' + response.status + '). You can still enter types manually.');
+        setTaskOptions(await response.json() as { types: string[]; subtypes: Record<string, string[]> });
+        setTaskOptionsError('');
+      } catch (e) {
+        if (!controller.signal.aborted) setTaskOptionsError(e instanceof Error ? e.message : 'Could not load survey types.');
+      }
+    };
+    void loadTaskOptions();
+    return () => controller.abort();
+  }, [draft !== null, account?.homeAccountId]);
+  const addSurveyTask = (phaseId: number) => {
+    const task: SurveyTask = { id: crypto.randomUUID(), type: '', subType: '', notes: '' };
+    setDraft(current => current ? {
+      ...current,
+      phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, tasks: [...p.tasks, task] } : p)
+    } : null);
+  };
+  const updateSurveyTask = (phaseId: number, taskId: string, changes: Partial<SurveyTask>) =>
+    setDraft(current => current ? {
+      ...current,
+      phases: current.phases.map(p => p.phaseId === phaseId
+        ? { ...p, tasks: p.tasks.map(t => t.id === taskId ? { ...t, ...changes } : t) } : p)
+    } : null);
+  const deleteSurveyTask = (phaseId: number, taskId: string) =>
+    setDraft(current => current ? {
+      ...current,
+      phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, tasks: p.tasks.filter(t => t.id !== taskId) } : p)
+    } : null);
   const edit = (packet: Packet) => { setDifferentApprover(Boolean(packet.secondaryApprover)); setDraft(structuredClone(packet)); setProjectQuery(''); setProjectMode(packet.id ? 'new' : 'existing'); setProjectModeTouched(false); setError(''); };
   const updateDraft = (changes: Partial<Packet>) => setDraft(current => current ? { ...current, ...changes } : null);
   const updatePhase = (phaseId: number, changes: Partial<Phase>) =>
@@ -253,6 +294,7 @@ export default function App() {
     if (!draft.jobNames.trim() || !draft.jobNumbers.trim()) { setError('Job name and project number are required.'); return; }
     if (!draft.projectManager || !(draft.techs?.length) || (differentApprover && !draft.secondaryApprover)) { setError('Project Manager, Techs, and any separate Approver are required.'); return; }
     if (draft.phases.some(p => !p.phase.trim())) { setError('Every phase needs a name.'); return; }
+    if (draft.phases.some(p => p.tasks.some(t => !t.type.trim()))) { setError('Choose or enter a Type for every survey row.'); return; }
     setSaving(true); setError('');
     try {
       const token = await accessToken();
@@ -265,7 +307,8 @@ export default function App() {
           projectManager: draft.projectManager ?? null,
           techs: draft.techs ?? [],
           secondaryApprover: differentApprover ? draft.secondaryApprover ?? null : null,
-          phases: draft.phases.map(p => ({ phaseId: p.phaseId, phase: p.phase, dueDate: p.dueDate || null }))
+          phases: draft.phases.map(p => ({ phaseId: p.phaseId, phase: p.phase, dueDate: p.dueDate || null,
+            tasks: p.tasks.map(t => ({ type: t.type, subType: t.subType, notes: t.notes })) }))
         })
       });
       if (!response.ok) throw new Error('SharePoint save failed (HTTP ' + response.status + '). Check API logs.');
@@ -316,13 +359,61 @@ export default function App() {
               <label className="field">Site Access<textarea rows={4} value={draft.siteAccess ?? ''} onChange={e => updateDraft({ siteAccess: e.target.value })}/></label>
               <label className="field">Comments<textarea rows={4} value={draft.comments ?? ''} onChange={e => updateDraft({ comments: e.target.value })}/></label>
             </section>
-            <section className="panel"><div className="toolbar"><h2>Phases</h2><button onClick={() => updateDraft({ phases: [...draft.phases, { phaseId: Math.max(0, ...draft.phases.map(p => p.phaseId)) + 1, phase: '', dueDate: '', tasks: [] }] })}>+ Add Phase</button></div>
-              {draft.phases.map(p => <div className="phase" key={p.phaseId}>
-                <div className="toolbar"><strong>Phase {p.phaseId}</strong><button onClick={() => updateDraft({ phases: draft.phases.filter(x => x.phaseId !== p.phaseId) })}>Delete Phase</button></div>
-                <label className="field">Phase Name *<input value={p.phase} onChange={e => updatePhase(p.phaseId, { phase: e.target.value })}/></label>
-                <label className="field">Due Date<input type="date" value={p.dueDate} onChange={e => updatePhase(p.phaseId, { dueDate: e.target.value })}/></label>
+            <section className="panel phase-panel">
+              <div className="toolbar phase-panel-heading">
+                <h2>Phases</h2>
+                <button type="button" onClick={() => updateDraft({ phases: [...draft.phases, {
+                  phaseId: Math.max(0, ...draft.phases.map(p => p.phaseId)) + 1,
+                  phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: []
+                }] })}>+ Add Phase</button>
+              </div>
+              {taskOptionsError && <p className="muted" role="status">{taskOptionsError}</p>}
+              {draft.phases.length === 0 && <p className="muted">No phases added. Select Add Phase to begin.</p>}
+              {draft.phases.map(p => <div className="phase phase-card" key={p.phaseId}>
+                <div className="phase-top">
+                  <label className="field">Phase *
+                    <input value={p.phase} onChange={e => updatePhase(p.phaseId, { phase: e.target.value })}
+                      placeholder="Enter phase name"/>
+                  </label>
+                  <label className="field">Due Date
+                    <input type="date" value={p.dueDate} onChange={e => updatePhase(p.phaseId, { dueDate: e.target.value })}/>
+                  </label>
+                  <button type="button" className="phase-icon-button" aria-label={'Delete phase ' + p.phaseId}
+                    title="Delete Phase" onClick={() => updateDraft({ phases: draft.phases.filter(x => x.phaseId !== p.phaseId) })}>✕</button>
+                </div>
+                <div className="phase-task-header">
+                  <h3>Survey Types</h3>
+                  <button type="button" onClick={() => addSurveyTask(p.phaseId)}>+ Add Type</button>
+                </div>
+                <div className="phase-task-columns" aria-hidden="true"><span>Type</span><span>Sub Type</span><span>Notes</span><span></span></div>
+                {p.tasks.length === 0
+                  ? <p className="phase-empty">No survey types have been added</p>
+                  : p.tasks.map(task => <div className="phase-task-row" key={task.id}>
+                    <label className="field phase-task-input"><span className="phase-mobile-label">Type *</span>
+                      <input list={'survey-type-options-' + p.phaseId} placeholder="Type" value={task.type}
+                        onChange={e => updateSurveyTask(p.phaseId, task.id, { type: e.target.value, subType: '' })}/>
+                    </label>
+                    <label className="field phase-task-input"><span className="phase-mobile-label">Sub Type</span>
+                      <input list={'survey-subtype-options-' + p.phaseId + '-' + task.id} placeholder="Sub Type"
+                        value={task.subType} onChange={e => updateSurveyTask(p.phaseId, task.id, { subType: e.target.value })}/>
+                      <datalist id={'survey-subtype-options-' + p.phaseId + '-' + task.id}>
+                        {(taskOptions.subtypes[task.type] ?? []).map(subtype => <option key={subtype} value={subtype}/>)}
+                      </datalist>
+                    </label>
+                    <label className="field phase-task-input"><span className="phase-mobile-label">Notes</span>
+                      <input placeholder="Enter notes" value={task.notes} onChange={e => updateSurveyTask(p.phaseId, task.id, { notes: e.target.value })}/>
+                    </label>
+                    <button type="button" className="phase-icon-button" aria-label={'Delete survey type row'} title="Delete Type"
+                      onClick={() => deleteSurveyTask(p.phaseId, task.id)}>✕</button>
+                  </div>)}
+                <datalist id={'survey-type-options-' + p.phaseId}>
+                  {taskOptions.types.map(type => <option key={type} value={type}/>)}
+                </datalist>
+                <div className="phase-attachments">
+                  <strong>Attachments</strong>
+                  <p className="muted">Attachments will be stored in this phase's SharePoint document folder. Upload integration is not connected yet.</p>
+                </div>
               </div>)}
-              <p className="muted">Survey type rows, phase attachments, and PDF generation are not connected yet.</p>
               <button disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save to SharePoint'}</button>
             </section>
           </div>
