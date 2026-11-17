@@ -209,7 +209,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
         onChange={event => stageFiles(event.target.files)}/>
       <span>+ Attach files (up to 25 MB each)</span>
     </label>
-    <span className="phase-attachment-hint">Files will be uploaded when you save the checklist.</span>
+    <span className="phase-attachment-hint">Files will be saved to this phase's SharePoint list item when you save the checklist.</span>
     {error && <p className="phase-file-error" role="alert">{error}</p>}
   </div>;
 }
@@ -680,6 +680,22 @@ export default function App() {
     let checklistSaved = completingInitialUpload;
     try {
       const token = await accessToken();
+      const fileChanges = pendingFiles.length +
+        draft.phases.reduce((count, phase) => count + (queuedFileDeletes[phase.phaseId]?.length ?? 0), 0);
+      if (fileChanges) {
+        // Fail before creating a parent record if attachment credentials or
+        // SharePoint REST permissions are not configured yet.
+        setSaveProgress('Checking SharePoint attachment access…');
+        const ready = await fetch('/api/attachments/ready', {
+          headers: { Authorization: 'Bearer ' + token }
+        });
+        if (!ready.ok) {
+          const detail = await ready.json().catch(() => null) as { detail?: string; error?: string } | null;
+          throw new Error('Attachment storage is not available: ' +
+            (detail?.detail ?? detail?.error ?? 'HTTP ' + ready.status) +
+            '. Your form and queued files have not been discarded.');
+        }
+      }
       if (!completingInitialUpload) {
         const response = await fetch('/api/packets' + (draft.id ? '/' + draft.id : ''), {
           method: draft.id ? 'PUT' : 'POST',
