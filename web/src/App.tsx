@@ -631,7 +631,9 @@ export default function App() {
         });
         if (!response.ok) {
           const problem = await response.json().catch(() => null) as { detail?: string } | null;
-          throw new Error(problem?.detail || 'Could not load regions (HTTP ' + response.status + ').');
+          throw new Error(problem?.detail || (response.status === 404
+            ? 'Region endpoint not found. Pull the latest branch and restart the API.'
+            : 'Could not load regions (HTTP ' + response.status + ').'));
         }
         const results = await response.json() as { code: string; name: string }[];
         if (controller.signal.aborted) return;
@@ -896,27 +898,49 @@ export default function App() {
                   <label><input type="radio" name="projectMode" checked={projectMode === 'new'} onChange={() => { setProjectMode('new'); setProjectModeTouched(true); setProjectQuery(''); setProjectOptions([]); updateDraft({ jobNumbers: '' }); }} /> New Project</label>
                 </div>
               </fieldset>
-              {projectMode === 'existing'
-                ? <ProjectCombo selected={draft.jobNumbers} query={projectQuery} options={projectOptions}
-                    loading={projectLookupLoading} error={projectLookupError}
-                    onQuery={setProjectQuery} onSelect={number => updateDraft({ jobNumbers: number })}/>
-                : <label className="field">Project Number *<input value={draft.jobNumbers} onChange={e => updateDraft({ jobNumbers: e.target.value })} placeholder="Enter project number"/></label>}
-              <label className="field">Region *
-                <select value={draft.region ?? ''} disabled={!regionOptions.length}
-                  onChange={e => updateDraft({ region: e.target.value })}>
-                  <option value="">{regionOptions.length ? 'Select region' : 'Loading regions…'}</option>
-                  {regionOptions.map(option => <option key={option.code} value={option.code}>
-                    {option.code} — {option.name}
-                  </option>)}
-                </select>
-                {regionOptionsError && <span className="region-field-error" role="alert">{regionOptionsError}</span>}
-              </label>
+              <div className="general-project-region-row">
+                {projectMode === 'existing'
+                  ? <ProjectCombo selected={draft.jobNumbers} query={projectQuery} options={projectOptions}
+                      loading={projectLookupLoading} error={projectLookupError}
+                      onQuery={setProjectQuery} onSelect={number => updateDraft({ jobNumbers: number })}/>
+                  : <label className="field">Project Number *<input value={draft.jobNumbers}
+                      onChange={e => updateDraft({ jobNumbers: e.target.value })} placeholder="Enter project number"/></label>}
+                <div className="field region-field">
+                  <label htmlFor="field-packet-region">Region *</label>
+                  <div className="region-select-control">
+                    {draft.region && regionOptions.some(option => option.code === draft.region)
+                      ? <span className="picker-chip region-selected-chip">
+                          {regionOptions.find(option => option.code === draft.region)?.code} — {regionOptions.find(option => option.code === draft.region)?.name}
+                        </span>
+                      : <span className="region-select-placeholder">
+                          {regionOptionsError ? 'Region unavailable' : regionOptions.length ? 'Select region' : 'Loading regions…'}
+                        </span>}
+                    <select id="field-packet-region" value={draft.region ?? ''}
+                      disabled={!regionOptions.length}
+                      onChange={e => updateDraft({ region: e.target.value })}>
+                      <option value="">Select region</option>
+                      {regionOptions.map(option => <option key={option.code} value={option.code}>
+                        {option.code} — {option.name}
+                      </option>)}
+                    </select>
+                    <span className="region-select-arrow" aria-hidden="true">▾</span>
+                  </div>
+                  {regionOptionsError && <span className="region-field-error" role="alert">{regionOptionsError}</span>}
+                </div>
+              </div>
               <PeoplePicker label="Project Manager *" value={draft.projectManager ? [draft.projectManager] : []} onChange={people => updateDraft({ projectManager: people[0] ?? null })} token={accessToken} />
-              <label><input type="checkbox" checked={differentApprover} onChange={e => { setDifferentApprover(e.target.checked); if (!e.target.checked) updateDraft({ secondaryApprover: null }); }} /> Is the approver different than the project surveyor?</label>
+              <label className="approver-toggle"><input type="checkbox" checked={differentApprover}
+                onChange={e => { setDifferentApprover(e.target.checked); if (!e.target.checked) updateDraft({ secondaryApprover: null }); }} />
+                <span>Use a different approver than the project surveyor</span>
+              </label>
               {differentApprover && <PeoplePicker label="Approver *" value={draft.secondaryApprover ? [draft.secondaryApprover] : []} onChange={people => updateDraft({ secondaryApprover: people[0] ?? null })} token={accessToken} />}
               <PeoplePicker label="Techs *" multiple value={draft.techs ?? []} onChange={people => updateDraft({ techs: people })} token={accessToken} />
-              <label className="field">Site Access<textarea rows={4} value={draft.siteAccess ?? ''} onChange={e => updateDraft({ siteAccess: e.target.value })}/></label>
-              <label className="field">Comments<textarea rows={4} value={draft.comments ?? ''} onChange={e => updateDraft({ comments: e.target.value })}/></label>
+              <div className="general-notes-row">
+                <label className="field">Site Access<textarea rows={3} value={draft.siteAccess ?? ''}
+                  onChange={e => updateDraft({ siteAccess: e.target.value })} placeholder="Site instructions, access details…"/></label>
+                <label className="field">Comments<textarea rows={3} value={draft.comments ?? ''}
+                  onChange={e => updateDraft({ comments: e.target.value })} placeholder="Additional notes…"/></label>
+              </div>
               </div>
             </section>
             <section className="panel phase-panel">
