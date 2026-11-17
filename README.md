@@ -7,7 +7,7 @@ The DEV application reads and writes these SharePoint lists:
 - **Survey Field Packet Phases** (phases, tasks stored as JSON)
 - **Survey Field Packet Task Catalog** (Type/Sub Type options)
 
-Phase attachments are staged in the browser while the form is being completed. Clicking **Save Checklist** writes the checklist and phases, then uploads queued files to the DEV **Shared Documents / Survey Field Packet Checklist** folder.
+Phase attachments are staged in the browser while the form is completed. Clicking **Save Checklist** saves the parent and phase records, then uploads each file directly to the **built-in Attachments field of its Survey Field Packet Phases list item**. No document-library folders are created for these user uploads. Future generated PDFs may still use the document library.
 
 ## Run locally
 
@@ -29,6 +29,27 @@ npm run dev
 ```
 
 Open http://localhost:5173. The Vite development server proxies `/api` to the ASP.NET backend on port 5000.
+
+## Phase attachments (SharePoint list-item attachments)
+
+Microsoft Graph list-item metadata APIs do not include classic SharePoint list-item attachments. The backend uses SharePoint Online **REST** for attachment listing/upload/removal:
+
+- `GET /_api/web/lists/getbytitle('Survey Field Packet Phases')/items(<SharePoint phase item ID>)/AttachmentFiles`
+- `POST .../AttachmentFiles/add(FileName='<file name>')`
+- `DELETE .../AttachmentFiles('<file name>')`
+
+The API always resolves the selected checklist's logical `PhaseID` to the correct **SharePoint phase list item ID**, and verifies the phase belongs to that checklist before changing its attachments. The frontend still stages up to 25 MB per file before one Save operation.
+
+**One-time setup is required for SharePoint REST authentication.** Our existing Graph **application** credentials are not valid for SharePoint REST app-only authentication with a client secret. Rather than requiring a new certificate or a new app registration, attachment operations use the signed-in user's delegated SharePoint Online token obtained by on-behalf-of (OBO) exchange:
+
+1. In the existing **API app registration** identified by `AzureAd:ClientId`, add **Office 365 SharePoint Online** → **Delegated permissions** → `AllSites.Write`. Obtain consent as required by your tenant policies.
+2. Create an API app client secret and store its **value** in `kv-surveyfieldpkt-dev` as `AzureAd--ClientSecret`. This is separate from the Graph application credential `Graph--ClientSecret`; never commit secrets.
+3. Ensure users have permission to edit the **Survey Field Packet Phases** list in the DEV SharePoint site. The scope alone does not override SharePoint user permissions.
+4. Restart the API. The configured scope in `api/appsettings.Development.json` is `SharePoint:AttachmentDelegatedScope = https://bge.sharepoint.com/AllSites.Write`.
+
+The frontend checks `GET /api/attachments/ready` before creating a new checklist with queued files, and reports a configuration/permission failure before any parent record is created. Files can be selected and previewed even before permissions are configured.
+
+The app does **not** automatically move documents previously uploaded to the document library. If you already tested library uploads, those original files remain in place. This change does not affect the eventual final generated phase PDFs.
 
 ## SharePoint identity: Created By / Modified By
 
