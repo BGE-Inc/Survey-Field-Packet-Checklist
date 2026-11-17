@@ -57,6 +57,12 @@ routes.MapGet("/packets/{id:int}/phases", async (int id, GraphLists graph, Cance
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (HttpRequestException ex) { return Results.Problem("SharePoint phase request failed.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
+routes.MapGet("/survey-task-options", async (GraphLists graph, CancellationToken ct) =>
+{
+    try { return Results.Ok(await graph.ReadSurveyTaskOptions(ct)); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (HttpRequestException ex) { return Results.Problem("Could not load survey type options from DEV SharePoint.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
 routes.MapPost("/packets", async (PacketWrite payload, GraphLists graph, CancellationToken ct) =>
 {
     try { return Results.Json(await graph.SavePacket(null, payload, ct)); }
@@ -86,7 +92,8 @@ routes.MapGet("/projects", async (string? search, ProjectLookup lookup, Cancella
 app.MapFallbackToFile("index.html");
 app.Run();
 
-record PhaseWrite(int PhaseId, string Phase, string? DueDate);
+record TaskWrite(string Type, string SubType, string Notes);
+record PhaseWrite(int PhaseId, string Phase, string? DueDate, List<TaskWrite>? Tasks);
 record PersonWrite(int Id, string? DisplayName, string? Email);
 record PacketWrite(string JobNames, string JobNumbers, string? SiteAccess, string? Comments, List<PhaseWrite> Phases,
     PersonWrite? ProjectManager, List<PersonWrite>? Techs, PersonWrite? SecondaryApprover);
@@ -234,6 +241,50 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
     }
 
 
+    public async Task<object> ReadSurveyTaskOptions(CancellationToken ct)
+    {
+        var (siteId, _, phaseListId) = await ResolveLists(ct);
+        var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var subtypeByType = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        string? next = $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(phaseListId)}/items?$expand=fields&$top=100";
+        while (next is not null)
+        {
+            var page = await Get(next, ct);
+            foreach (var item in page.GetProperty("value").EnumerateArray())
+            {
+                if (!item.TryGetProperty("fields", out var fields) ||
+                    !fields.TryGetProperty("Tasks", out var rawTasks)) continue;
+                try
+                {
+                    using var doc = rawTasks.ValueKind == JsonValueKind.String
+                        ? JsonDocument.Parse(rawTasks.GetString() ?? "[]")
+                        : JsonDocument.Parse(rawTasks.GetRawText());
+                    if (doc.RootElement.ValueKind != JsonValueKind.Array) continue;
+                    foreach (var task in doc.RootElement.EnumerateArray())
+                    {
+                        if (task.ValueKind != JsonValueKind.Object) continue;
+                        var type = task.TryGetProperty("Type", out var t) ? t.ToString().Trim() : "";
+                        var subType = task.TryGetProperty("SubType", out var s) ? s.ToString().Trim() : "";
+                        if (string.IsNullOrWhiteSpace(type)) continue;
+                        types.Add(type);
+                        if (!subtypeByType.TryGetValue(type, out var subtypes))
+                            subtypeByType[type] = subtypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        if (!string.IsNullOrWhiteSpace(subType)) subtypes.Add(subType);
+                    }
+                }
+                catch (JsonException) { /* Legacy malformed Tasks rows are ignored for suggestions. */ }
+            }
+            next = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
+            if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected Graph paging URL.");
+        }
+        return new
+        {
+            types = types.OrderBy(x => x).ToArray(),
+            subtypes = subtypeByType.ToDictionary(kvp => kvp.Key, kvp => kvp.Value.OrderBy(x => x).ToArray())
+        };
+    }
+
     // UKG employees are searched in SQL; site-local SharePoint person IDs are resolved at save time.
     private async Task<Dictionary<string, int>> SiteUserIds(CancellationToken ct)
     {
@@ -304,6 +355,10 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
             throw new ArgumentException("Each phase requires a positive phase number and name.");
         if (input.Phases.Select(p => p.PhaseId).Distinct().Count() != input.Phases.Count)
             throw new ArgumentException("Phase numbers must be unique.");
+        if (input.Phases.Any(p => (p.Tasks?.Count ?? 0) > 100 ||
+            (p.Tasks ?? []).Any(t => string.IsNullOrWhiteSpace(t.Type) ||
+                t.Type.Length > 200 || (t.SubType?.Length ?? 0) > 200 || (t.Notes?.Length ?? 0) > 4000)))
+            throw new ArgumentException("Each survey row requires a Type; a phase can have up to 100 rows.");
 
         var (siteId, _, phaseListId) = await ResolveLists(ct);
         // Resolve all SQL-selected users before modifying the checklist.
@@ -354,7 +409,8 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
                 ["ParentID"] = id.Value,
                 ["PhaseID"] = phase.PhaseId,
                 ["Phase"] = phase.Phase,
-                ["DueDate"] = string.IsNullOrWhiteSpace(phase.DueDate) ? null : phase.DueDate
+                ["DueDate"] = string.IsNullOrWhiteSpace(phase.DueDate) ? null : phase.DueDate,
+                ["Tasks"] = JsonSerializer.Serialize((phase.Tasks ?? []).Select(t => new { Type = t.Type.Trim(), SubType = (t.SubType ?? "").Trim(), Notes = t.Notes ?? "" }))
             };
             if (existingItems.TryGetValue(phase.PhaseId, out var old))
                 await SendJson(HttpMethod.Patch, $"{phasePath}/{old.GetProperty("id").GetString()}/fields", phaseFields, ct);
