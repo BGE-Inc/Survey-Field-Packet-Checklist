@@ -1,7 +1,5 @@
-using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
-using Azure.Core;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Identity.Web;
 
@@ -92,7 +90,6 @@ sealed class SharePointPhaseAttachments(
     {
         var request = new HttpRequestMessage(method, new Uri(_siteUrl, path));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.TryAddWithoutValidation("Accept", "application/json;odata=nometadata");
         return request;
     }
@@ -168,6 +165,17 @@ sealed class SharePointPhaseAttachments(
         return attachments;
     }
 
+    // Validate the employee's SharePoint REST token and DEV list access before
+    // the frontend creates a new checklist with queued files.
+    public async Task CheckReady(CancellationToken ct)
+    {
+        var token = await SharePointAccessToken();
+        using var request = Request(HttpMethod.Get,
+            $"_api/web/lists/getbytitle('{Uri.EscapeDataString(_listName.Replace("'", "''"))}')?$select=Id", token);
+        using var response = await _client.SendAsync(request, ct);
+        await CheckResponse(response, ct);
+    }
+
     public async Task<object> ListAttachments(int checklistId, int phaseId, CancellationToken ct)
     {
         var itemId = await PhaseItemId(checklistId, phaseId, ct);
@@ -207,10 +215,13 @@ sealed class SharePointPhaseAttachments(
         using var response = await _client.SendAsync(request, ct);
         await CheckResponse(response, ct);
 
-        // Return the same contract as the previous document-library implementation.
-        var relative = $"/{Required(config, "SharePoint:SitePath").Trim('/')}/Lists/{Uri.EscapeDataString(_listName)}/Attachments/{itemId}/{Uri.EscapeDataString(storedName)}";
-        return new PhaseAttachment(storedName, fileName, data.Length,
-            new Uri(new Uri(_siteUrl.GetLeftPart(UriPartial.Authority)), relative).AbsoluteUri);
+        // Read the canonical URL returned by SharePoint rather than guessing
+        // its server-relative attachment directory.
+        var created = (await ListForItem(itemId, token, ct))
+            .FirstOrDefault(file => string.Equals(file.id, storedName, StringComparison.Ordinal));
+        if (created is null)
+            throw new InvalidOperationException("SharePoint accepted the upload, but the saved attachment could not be located.");
+        return new PhaseAttachment(created.id, created.name, data.Length, created.url);
     }
 
     public async Task DeleteAttachment(int checklistId, int phaseId, string fileId, CancellationToken ct)
