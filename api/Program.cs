@@ -55,12 +55,25 @@ routes.MapGet("/packets/{id:int}/phases", async (int id, GraphLists graph, Cance
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (HttpRequestException ex) { return Results.Problem("SharePoint phase request failed.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
-routes.MapPost("/packets", () => Results.Problem("Writes disabled pending SharePoint field mapping and authorization review.", statusCode: 503));
-routes.MapPut("/packets/{id:int}", (int id) => Results.Problem("Writes disabled pending SharePoint field mapping and authorization review.", statusCode: 503));
+routes.MapPost("/packets", async (PacketWrite payload, GraphLists graph, CancellationToken ct) =>
+{
+    try { return Results.Json(await graph.SavePacket(null, payload, ct)); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the save operation.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
+routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload, GraphLists graph, CancellationToken ct) =>
+{
+    try { return Results.Json(await graph.SavePacket(id, payload, ct)); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the save operation.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
 routes.MapGet("/people", () => Results.StatusCode(501));
 routes.MapGet("/projects", () => Results.StatusCode(501));
 app.MapFallbackToFile("index.html");
 app.Run();
+
+record PhaseWrite(int PhaseId, string Phase, string? DueDate);
+record PacketWrite(string JobNames, string JobNumbers, string? SiteAccess, string? Comments, List<PhaseWrite> Phases);
 
 sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
 {
@@ -202,6 +215,78 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
                 throw new InvalidOperationException("Unexpected Graph pagination URL.");
         }
         return new { items, count = items.Count, parentId, readOnly = true };
+    }
+
+    private async Task<JsonElement> SendJson(HttpMethod method, string path, object? body, CancellationToken ct)
+    {
+        var token = await _credential.GetTokenAsync(
+            new TokenRequestContext(["https://graph.microsoft.com/.default"]), ct);
+        using var request = new HttpRequestMessage(method, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+        if (body is not null)
+            request.Content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json");
+        using var response = await _client.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        if (response.Content.Headers.ContentLength == 0) return default;
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+        return json.RootElement.Clone();
+    }
+
+    public async Task<object> SavePacket(int? id, PacketWrite input, CancellationToken ct)
+    {
+        if (id is <= 0) throw new ArgumentException("Invalid checklist ID.");
+        if (string.IsNullOrWhiteSpace(input.JobNames) || string.IsNullOrWhiteSpace(input.JobNumbers))
+            throw new ArgumentException("Job name and project number are required.");
+        if (input.Phases is null || input.Phases.Any(p => p.PhaseId <= 0 || string.IsNullOrWhiteSpace(p.Phase)))
+            throw new ArgumentException("Each phase requires a positive phase number and name.");
+        if (input.Phases.Select(p => p.PhaseId).Distinct().Count() != input.Phases.Count)
+            throw new ArgumentException("Phase numbers must be unique.");
+
+        var (siteId, _, phaseListId) = await ResolveLists(ct);
+        var parentPath = await ListPath(ct);
+        var fields = new Dictionary<string, object?>
+        {
+            ["JobNames"] = input.JobNames.Trim(),
+            ["JobNumbers"] = input.JobNumbers.Trim(),
+            ["SiteAccess"] = input.SiteAccess ?? "",
+            ["Comments"] = input.Comments ?? ""
+        };
+        JsonElement parent;
+        if (id is null)
+        {
+            fields["Status"] = "Pending Approval";
+            parent = await SendJson(HttpMethod.Post, parentPath, new { fields }, ct);
+            id = int.Parse(parent.GetProperty("id").GetString()!);
+        }
+        else
+        {
+            // Updating fields must use the list item's fields endpoint.
+            await SendJson(HttpMethod.Patch, $"{parentPath}/{id}/fields", fields, ct);
+        }
+
+        var phasePath = $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(phaseListId)}/items";
+        var existing = await ReadPhases(id.Value, ct);
+        // Existing items are fetched before changing any phases.
+        var existingItems = ((IEnumerable<JsonElement>)existing.GetType().GetProperty("items")!.GetValue(existing)!)
+            .ToDictionary(x => int.TryParse(x.GetProperty("fields").GetProperty("PhaseID").ToString(), out var number) ? number : -int.Parse(x.GetProperty("id").GetString()!));
+        foreach (var phase in input.Phases)
+        {
+            var phaseFields = new Dictionary<string, object?>
+            {
+                ["ParentID"] = id.Value,
+                ["PhaseID"] = phase.PhaseId,
+                ["Phase"] = phase.Phase,
+                ["DueDate"] = string.IsNullOrWhiteSpace(phase.DueDate) ? null : phase.DueDate
+            };
+            if (existingItems.TryGetValue(phase.PhaseId, out var old))
+                await SendJson(HttpMethod.Patch, $"{phasePath}/{old.GetProperty("id").GetString()}/fields", phaseFields, ct);
+            else
+                await SendJson(HttpMethod.Post, phasePath, new { fields = phaseFields }, ct);
+        }
+        // Delete only after all requested phases have been saved successfully.
+        foreach (var old in existingItems.Where(x => !input.Phases.Any(p => p.PhaseId == x.Key)))
+            await SendJson(HttpMethod.Delete, $"{phasePath}/{old.Value.GetProperty("id").GetString()}", null, ct);
+        return new { id, saved = true };
     }
 
 }
