@@ -1,0 +1,79 @@
+# DEV: Survey Field Packet — Submit for Approval (Power Automate)
+
+This flow is invoked **explicitly by the Survey Field Packet web app** after:
+1. The C# API commits the checklist and all phases to Azure SQL.
+2. Every queued file is uploaded to the SharePoint **Documents / Survey Field Packet Checklist** folder.
+3. Every attachment file's SharePoint **PhaseID** Number column has been set and verified.
+4. Any queued attachment deletions have completed.
+
+The frontend then calls POST /api/packets/{id}/submit. The authenticated C# API (not the browser) calls the Power Automate HTTP trigger.
+
+## One-time SQL setup
+
+Execute **api/sql/add-approval-dispatch-columns.sql** in **bgeazrpowerappsDB**. This adds ApprovalDispatchStatus, ApprovalDispatchId, and ApprovalDispatchStartedAtUtc to the existing dbo.Survey_FieldPacketChecklists table; it adds no new tables or indexes.
+
+Allowed dispatch states:
+- NotStarted: no approval request has been sent (default).
+- Starting: API has claimed the request. Could already be received by flow; do not blindly retry.
+- Sent: HTTP flow endpoint acknowledged the request (not necessarily approved yet).
+- NeedsReview: request handoff may have succeeded despite a timeout/error. Check flow runs before manually resetting.
+
+A CAS update requires Status = Pending Approval, ApprovalDispatchStatus = NotStarted, and CreatedByNumber matching the authenticated API request's employee number. This blocks normal duplicate submissions.
+
+## Create the flow
+
+1. In https://make.powerautomate.com select the **DEV** environment and **Create > Instant cloud flow**. Name it **Survey Field Packet - DEV - Submit for Approval**. Choose **When an HTTP request is received**.
+2. Set **Who can trigger the flow?** to **Specific users in my tenant**, restricted to the **service principal object ID** of the Graph app registration used by the API (the service principal's *Enterprise applications* object ID, **not** the App registration client ID). This requires an OAuth bearer token from the API with audience **https://service.flow.microsoft.com/**. Do not use "Anyone" for production.
+3. Set the JSON schema to:
+   \`\`\`json
+   {
+     "type": "object",
+     "properties": {
+       "eventType": { "type": "string" },
+       "checklistId": { "type": "integer" },
+       "region": { "type": "string" },
+       "dispatchId": { "type": "string" }
+     },
+     "required": ["eventType", "checklistId", "dispatchId"]
+   }
+   \`\`\`
+4. Immediately add **Response** with status **202** and a small body such as \`{"accepted":true}\`. Place this **before** the long-running approval. All actions after Response continue executing; the C# caller doesn't wait for the approver.
+5. Add a **Condition** asserting \`eventType\` equals \`ChecklistSubmitted\`. If not, terminate the run. The C# code sends only this event.
+6. Add **SQL Server – Get row (V2)** using:
+   - Server: \`bgeazrpowerapps.database.windows.net\`
+   - Database: \`bgeazrpowerappsDB\`
+   - Table: \`dbo.Survey_FieldPacketChecklists\`
+   - Row ID: \`checklistId\` from the trigger.
+7. Check that SQL \`ApprovalDispatchId\` equals the trigger \`dispatchId\` and that the checklist's Status is \`Pending Approval\`. A very fast flow may run while ApprovalDispatchStatus is \`Starting\`; after the API receives the 202 response it becomes \`Sent\`. Both are normal.
+8. Determine the approver's employee number: choose **SecondaryApproverNumber** when nonempty; otherwise **ProjectManagerNumber**. Use **Get rows (V2)** on \`ukg.Employee\` filtered by employee \`number\`, order latest \`snapshotDate\` first, Top Count = 1, and use the returned employee \`email\` for the approval recipient. The app stores only employee *numbers* in the checklist table.
+9. Optionally **Get rows (V2)** from \`dbo.Survey_FieldPacketPhases\` using \`ParentID eq <checklistId>\` to build a phase/task summary. For attachments, use SharePoint **Get files (properties only)** on the DEV document library and associate each file with the SQL phase row ID via the SharePoint **PhaseID** Number column. Do not use the logical phase sequence number.
+10. Add **Approvals – Start and wait for an approval**, with Type **Approve/Reject – First to respond**, Assigned to the employee email from step 8, Title containing JobName + checklist ID, and Details containing JobNumber, Region, SiteAccess, Comments, phases, and a link to a deployed web app if available. Do not use localhost:5173 in a Teams approval for other users.
+11. Add a **Condition** checking the exact approval Outcome. If Approved, **SQL Server – Update row (V2)**: Status = \`Approved\`, ApprovedAtUtc = \`utcNow()\`, ApproverComments = response comments. If Rejected, set Status = \`Pending Changes\` and save the comments to ApproverComments. Test the case-sensitive outcome values in DEV.
+12. Notify the requester by looking up CreatedByNumber in UKG and using a Teams or Outlook action. Add a timeout/recovery branch for abandoned approvals. Long-running flow runs have a maximum lifetime (currently 30 days).
+
+The flow must have SQL Server connector permissions, which are Premium. Flow administration/connection ownership should use an organization-managed service identity where appropriate.
+
+## Connect the backend to the HTTP trigger
+
+1. Save the flow. Copy the **HTTP POST URL** from its request trigger.
+2. Save the URL as a **Key Vault secret** in \`kv-surveyfieldpkt-dev\` named \`ApprovalWorkflow--TriggerUrl\`. **Never** paste it into the React source or commit it to Git.
+3. Confirm that Key Vault already holds \`Graph--TenantId\`, \`Graph--ClientId\`, and \`Graph--ClientSecret\`, used by the existing backend Graph app registration. The C# approval dispatcher acquires a token for \`https://service.flow.microsoft.com/.default\`.
+4. Change \`ApprovalWorkflow:Enabled\` in \`api/appsettings.Development.json\` to \`true\` (or set \`ApprovalWorkflow__Enabled=true\` in the API process environment) and restart the API.
+
+If the approval flow URL has not been configured or Enabled is false, the API **does not send approvals**. Checklist saves still work and the user sees a notice.
+
+## End-to-end test
+
+- Sign in with the normal BGE account and submit a **new** checklist with a phase and at least one file.
+- Verify that the document library file has PhaseID = **dbo.Survey_FieldPacketPhases.ID**.
+- Confirm the flow run begins only after all uploads complete.
+- Confirm the checklist's SQL ApprovalDispatchStatus transitions NotStarted -> Starting -> Sent.
+- Confirm the assigned approver sees it in **Teams Approvals**, and that Approve / Reject updates the SQL row, with comments.
+- Test a duplicate POST to /api/packets/{id}/submit: the backend must block a second approval dispatch.
+- On a 502 or NeedsReview, inspect the Power Automate run history **before** attempting another send. Network failures can occur after Power Automate has accepted a request.
+
+## Scope of this initial integration
+
+- Implemented: API-to-HTTP-trigger handoff for **new checklists**, after all attachment operations, with duplicate suppression.
+- Not implemented yet: approval flow creation in the Power Automate tenant, resubmission from Pending Changes, automatic recovery of ambiguous dispatches, reminders, PDF generation, and region-based admin authorization.
+- The current API still saves the initial SQL checklist with Status = \`Pending Approval\`; only its separate dispatch state indicates whether the external approval was actually accepted. For production, plan an outbox/queue and reconciliation process so a browser closing before calling /submit cannot leave a request unnotified.
