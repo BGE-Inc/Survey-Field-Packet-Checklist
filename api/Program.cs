@@ -291,10 +291,19 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
 
         // Graph can return display names for person columns when explicitly
         // selected. Some sites reject one invalid column in a combined
-        // expansion, so fall back to requesting each field independently.
-        if (!await MergeLookupNames("User,RPLSs,SecondaryApprover,Techs"))
-            foreach (var name in new[] { "User", "RPLSs", "SecondaryApprover", "Techs" })
+        // expansion, or return only some of the requested values. Retry every
+        // absent display value independently, preserving the original IDs.
+        var personFields = new[] { "User", "RPLSs", "SecondaryApprover", "Techs" };
+        await MergeLookupNames(string.Join(',', personFields));
+        foreach (var name in personFields)
+        {
+            if (!fields.TryGetValue(name, out var value) ||
+                value.ValueKind == JsonValueKind.Null ||
+                (value.ValueKind == JsonValueKind.String &&
+                    (string.IsNullOrWhiteSpace(value.GetString()) ||
+                     int.TryParse(value.GetString(), out _))))
                 await MergeLookupNames(name);
+        }
 
         var output = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
         foreach (var field in item.EnumerateObject())
