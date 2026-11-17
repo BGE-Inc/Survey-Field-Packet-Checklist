@@ -69,27 +69,42 @@ const lookupPerson = (fields: Record<string, unknown>, key: string, users: SiteU
   return personByName(name, users);
 };
 const lookupPeople = (fields: Record<string, unknown>, key: string, users: SiteUser[]): Person[] => {
-  const ids = personIds(fields[key + 'LookupId']);
-  if (ids.length) return [...new Set(ids)].map(id => resolvePerson(id, users));
-
-  // Microsoft Graph may return multi-person field values as an array, a
-  // JSON-serialized array, or as a delimited display-value string.
+  const ids = [...new Set(personIds(fields[key + 'LookupId']))];
   const raw = fields[key];
+
+  // Explicit lookup-field selection can return names even when the hidden
+  // SharePoint user directory isn't readable. Preserve those values rather
+  // than discarding them just because LookupIds are present.
   let entries: unknown[] = [];
   if (Array.isArray(raw)) entries = raw;
-  else if (typeof raw === 'string' && /^[\[{]/.test(raw.trim())) {
+  else if (typeof raw === 'string' && /^[\\[{]/.test(raw.trim())) {
     try {
       const parsed: unknown = JSON.parse(raw);
       entries = Array.isArray(parsed) ? parsed : [parsed];
     } catch { entries = [raw]; }
-  } else if (typeof raw === 'string') entries = raw.split(/\s*;\s*#?\s*|\s*,\s*/);
-  else if (raw != null) entries = [raw];
+  } else if (typeof raw === 'string') {
+    entries = raw.includes(';#')
+      ? raw.split(';#').map(value => value.trim()).filter(Boolean)
+      : raw.split(/\s*;\s*|\s*,\s*/).map(value => value.trim()).filter(Boolean);
+  } else if (raw != null) entries = [raw];
 
-  const resolved: Person[] = [];
-  for (const entry of entries) {
-    const id = personIds(entry)[0];
-    const match = id ? resolvePerson(id, users) : personByName(display(entry), users);
-    if (match && !resolved.some(existing => existing.id === match.id)) resolved.push(match);
+  const names = entries.map(display).filter(name =>
+    Boolean(name) && !/^\d+$/.test(name) && !/^user #\d+$/i.test(name));
+  const resolved: Person[] = ids.map((id, index) => {
+    const person = resolvePerson(id, users);
+    return person.displayName === 'Unknown SharePoint user' && names.length === ids.length
+      ? { ...person, displayName: names[index] }
+      : person;
+  });
+
+  // Some old items include names but omit TechsLookupId in the Graph response.
+  // Only return an employee without an ID if we can resolve them unambiguously.
+  if (!resolved.length) {
+    for (const name of names) {
+      const match = personByName(name, users);
+      if (match && !resolved.some(existing => existing.id === match.id))
+        resolved.push(match);
+    }
   }
   return resolved;
 };
