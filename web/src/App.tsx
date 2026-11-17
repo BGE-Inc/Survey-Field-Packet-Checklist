@@ -1123,7 +1123,7 @@ export default function App() {
             <span className="status-badge">{selected.status}</span>
             <span className="muted checklist-readonly-note">Read-only · Editing is available only when status is Pending Changes</span>
           </div>
-          <div className="form">
+          <div className="form packet-detail">
             <section className="panel"><h2>General Information</h2>
               <p><strong>Job Name:</strong> {selected.jobNames}</p>
               <p><strong>Project Number:</strong> {selected.jobNumbers}</p>
@@ -1136,25 +1136,47 @@ export default function App() {
               <p><strong>Site Access:</strong> {selected.siteAccess || 'Not specified'}</p>
               <p><strong>Comments:</strong> {selected.comments || 'None'}</p>
             </section>
-            <section className="panel phase-panel">
-              <h2>Phases ({detailLoaded ? selected.phases.length : '…'})</h2>
-              {!detailLoaded && <p className="muted">Loading saved phases from SQL…</p>}
-              {detailLoaded && selected.phases.length === 0 &&
-                <p className="muted">No phases have been added to this checklist.</p>}
-              {detailLoaded && selected.phases.map(phase => <div className="phase phase-card" key={phase.phaseId}>
-                <div className="phase-readonly-heading">
-                  <strong>Phase {phase.phaseId}: {phase.phase || 'Unnamed phase'}</strong>
-                  <span>Due Date: {phase.dueDate || 'Not specified'}</span>
-                </div>
-                <h3>Survey Types</h3>
-                {phase.tasks.length ? <div className="phase-readonly-tasks">
-                  <div className="phase-readonly-task-head"><strong>Type</strong><strong>Sub Type</strong><strong>Notes</strong></div>
-                  {phase.tasks.map(task => <div className="phase-readonly-task" key={task.id}>
-                    <span>{task.type}</span><span>{task.subType || '—'}</span><span>{task.notes || '—'}</span>
-                  </div>)}
-                </div> : <p className="muted">No survey types have been added to this phase.</p>}
-                <ReadOnlyPhaseAttachments packetId={selected.id} phaseId={phase.phaseId} token={accessToken}/>
-              </div>)}
+            <section className="panel phase-panel detail-phase-panel">
+              <div className="detail-phase-heading">
+                <h2>Phases</h2>
+                <span className="phase-total-count">{detailLoaded ? selected.phases.length : '…'}</span>
+              </div>
+              <div className="detail-phase-list" role="region" aria-label="Saved checklist phases" tabIndex={0}>
+                {!detailLoaded && <p className="muted">Loading saved phases from SQL…</p>}
+                {detailLoaded && selected.phases.length === 0 &&
+                  <div className="detail-phase-empty">No phases have been added to this checklist.</div>}
+                {detailLoaded && selected.phases.map((phase, index) =>
+                  <details key={phase.phaseId} className="detail-phase-card" defaultOpen={index === 0}>
+                    <summary className="detail-phase-summary">
+                      <span className="phase-index" aria-hidden="true">{String(phase.phaseId).padStart(2, '0')}</span>
+                      <span className="detail-phase-summary-text">
+                        <strong>{phase.phase || 'Unnamed phase'}</strong>
+                        <small>{phase.tasks.length} {phase.tasks.length === 1 ? 'survey task' : 'survey tasks'}
+                          {phase.dueDate ? ' · Due ' + phase.dueDate : ''}</small>
+                      </span>
+                      <span className="detail-phase-chevron" aria-hidden="true">⌄</span>
+                    </summary>
+                    <div className="detail-phase-body">
+                      <section className="detail-phase-section" aria-label={'Survey tasks for ' + (phase.phase || 'phase ' + phase.phaseId)}>
+                        <div className="detail-phase-section-heading">
+                          <h3>Survey tasks</h3>
+                          <span>{phase.tasks.length} {phase.tasks.length === 1 ? 'item' : 'items'}</span>
+                        </div>
+                        {phase.tasks.length ? <div className="detail-task-list">
+                          {phase.tasks.map((task, taskIndex) => <div className="detail-task-item" key={task.id}>
+                            <div className="detail-task-number">{taskIndex + 1}</div>
+                            <div className="detail-task-content">
+                              <strong>{task.type}</strong>
+                              {task.subType && <span className="detail-task-subtype">{task.subType}</span>}
+                              {task.notes && <div className="detail-task-note"><span>Notes</span>{task.notes}</div>}
+                            </div>
+                          </div>)}
+                        </div> : <p className="muted">No survey tasks have been added.</p>}
+                      </section>
+                      <ReadOnlyPhaseAttachments packetId={selected.id} phaseId={phase.phaseId} token={accessToken}/>
+                    </div>
+                  </details>)}
+              </div>
             </section>
           </div>
         </>}
