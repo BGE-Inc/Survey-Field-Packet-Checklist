@@ -69,10 +69,11 @@ routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload, GraphList
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the save operation.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
-routes.MapGet("/people", async (string? search, GraphLists graph, CancellationToken ct) =>
+routes.MapGet("/people", async (string? search, ProjectLookup lookup, CancellationToken ct) =>
 {
-    try { return Results.Ok(await graph.SearchPeople(search, ct)); }
-    catch (HttpRequestException ex) { return Results.Problem("Microsoft Graph people search failed. Verify User.Read.All application permission and admin consent.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+    try { return Results.Ok(await lookup.SearchEmployees(search, ct)); }
+    catch (SqlException) { return Results.Problem("Unable to query the employee database.", statusCode: 502); }
+    catch (InvalidOperationException) { return Results.Problem("Employee lookup configuration is missing.", statusCode: 503); }
 });
 routes.MapGet("/projects", async (string? search, ProjectLookup lookup, CancellationToken ct) =>
 {
@@ -231,49 +232,52 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
     }
 
 
-    public async Task<object> SearchPeople(string? search, CancellationToken ct)
+    // UKG employees are searched in SQL; site-local SharePoint person IDs are resolved at save time.
+    private async Task<Dictionary<string, int>> SiteUserIds(CancellationToken ct)
     {
-        var term = (search ?? "").Trim();
-        if (term.Length < 2) return Array.Empty<object>();
-        if (term.Length > 80) term = term[..80];
-        // Graph users are directory identities; their Entra IDs are NOT SharePoint person lookup IDs.
-        // Return site lookup IDs by joining the site's User Information List on email.
         var (siteId, _, _) = await ResolveLists(ct);
-        var escaped = term.Replace("'", "''");
-        var filter = Uri.EscapeDataString($"startswith(displayName,'{escaped}') or startswith(mail,'{escaped}') or startswith(userPrincipalName,'{escaped}')");
-        var directory = await Get($"users?$select=id,displayName,mail,userPrincipalName&$filter={filter}&$top=30", ct);
-        var siteUsers = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        // Site user information list may be hidden from Graph list enumeration in some tenants.
-        var lists = await Get($"sites/{Uri.EscapeDataString(siteId)}/lists?$select=id,displayName&$top=200", ct);
-        var userList = lists.GetProperty("value").EnumerateArray().FirstOrDefault(x =>
-            string.Equals(x.GetProperty("displayName").GetString(), "User Information List", StringComparison.OrdinalIgnoreCase));
-        if (userList.ValueKind != JsonValueKind.Object) return Array.Empty<object>();
-        var listId = userList.GetProperty("id").GetString();
-        string? next = $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(listId!)}/items?$expand=fields&$top=200";
+        string? next = $"sites/{Uri.EscapeDataString(siteId)}/lists?$select=id,displayName&$top=200";
+        string? userListId = null;
+        while (next is not null)
+        {
+            var page = await Get(next, ct);
+            foreach (var list in page.GetProperty("value").EnumerateArray())
+                if (string.Equals(list.GetProperty("displayName").GetString(), "User Information List", StringComparison.OrdinalIgnoreCase))
+                    userListId = list.GetProperty("id").GetString();
+            next = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
+            if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected Microsoft Graph paging URL.");
+        }
+        if (userListId is null)
+            throw new InvalidOperationException("SharePoint User Information List is unavailable through Microsoft Graph; person IDs cannot be resolved safely.");
+        var users = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        next = $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(userListId)}/items?$expand=fields&$top=200";
         while (next is not null)
         {
             var page = await Get(next, ct);
             foreach (var item in page.GetProperty("value").EnumerateArray())
             {
-                var fields = item.GetProperty("fields");
-                var email = fields.TryGetProperty("EMail", out var em) ? em.ToString() :
-                    fields.TryGetProperty("Email", out em) ? em.ToString() : "";
-                if (!string.IsNullOrWhiteSpace(email) && int.TryParse(item.GetProperty("id").GetString(), out var lookupId))
-                    siteUsers[email] = lookupId;
+                if (!item.TryGetProperty("fields", out var fields)) continue;
+                var email = fields.TryGetProperty("EMail", out var v) ? v.ToString() :
+                    fields.TryGetProperty("Email", out v) ? v.ToString() : "";
+                if (!string.IsNullOrWhiteSpace(email) && int.TryParse(item.GetProperty("id").ToString(), out var lookupId))
+                    users[email.Trim()] = lookupId;
             }
             next = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
             if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Unexpected Graph pagination URL.");
+                throw new InvalidOperationException("Unexpected Microsoft Graph paging URL.");
         }
-        return directory.GetProperty("value").EnumerateArray().Select(x =>
-        {
-            var email = x.TryGetProperty("mail", out var mail) && mail.ValueKind == JsonValueKind.String
-                ? mail.GetString() : null;
-            email ??= x.GetProperty("userPrincipalName").GetString();
-            return new { id = email is not null && siteUsers.TryGetValue(email, out var id) ? id : 0,
-                displayName = x.GetProperty("displayName").GetString(), email };
-        }).Where(x => x.id > 0).ToArray();
+        return users;
     }
+
+    private static int PersonId(PersonWrite person, IReadOnlyDictionary<string, int> siteUsers)
+    {
+        if (person.Id > 0 && string.IsNullOrWhiteSpace(person.Email)) return person.Id;
+        if (string.IsNullOrWhiteSpace(person.Email) || !siteUsers.TryGetValue(person.Email.Trim(), out var id))
+            throw new ArgumentException($"The selected employee {person.DisplayName ?? person.Email ?? "(unknown)"} is not registered on the DEV SharePoint site. No checklist changes were saved.");
+        return id;
+    }
+
     private async Task<JsonElement> SendJson(HttpMethod method, string path, object? body, CancellationToken ct)
     {
         var token = await _credential.GetTokenAsync(
@@ -300,6 +304,17 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
             throw new ArgumentException("Phase numbers must be unique.");
 
         var (siteId, _, phaseListId) = await ResolveLists(ct);
+        // Resolve all SQL-selected users before modifying the checklist.
+        var people = new[] { input.ProjectManager, input.SecondaryApprover }
+            .Where(p => p is not null).Cast<PersonWrite>()
+            .Concat(input.Techs ?? []).ToArray();
+        var requiresResolution = people.Any(p => p.Id <= 0 || !string.IsNullOrWhiteSpace(p.Email));
+        var siteUsers = requiresResolution
+            ? await SiteUserIds(ct)
+            : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        int? projectManagerId = input.ProjectManager is null ? null : PersonId(input.ProjectManager, siteUsers);
+        int? secondaryApproverId = input.SecondaryApprover is null ? null : PersonId(input.SecondaryApprover, siteUsers);
+        int[] techIds = (input.Techs ?? []).Select(p => PersonId(p, siteUsers)).Distinct().ToArray();
         var parentPath = await ListPath(ct);
         var fields = new Dictionary<string, object?>
         {
@@ -307,10 +322,10 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
             ["JobNumbers"] = input.JobNumbers.Trim(),
             ["SiteAccess"] = input.SiteAccess ?? "",
             ["Comments"] = input.Comments ?? "",
-            ["RPLSsLookupId"] = input.ProjectManager?.Id,
-            ["SecondaryApproverLookupId"] = input.SecondaryApprover?.Id,
+            ["RPLSsLookupId"] = projectManagerId,
+            ["SecondaryApproverLookupId"] = secondaryApproverId,
             ["TechsLookupId@odata.type"] = "Collection(Edm.Int32)",
-            ["TechsLookupId"] = (input.Techs ?? []).Select(x => x.Id).ToArray()
+            ["TechsLookupId"] = techIds
         };
         JsonElement parent;
         if (id is null)
@@ -354,6 +369,40 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
 
 sealed class ProjectLookup(IConfiguration config)
 {
+    public async Task<object> SearchEmployees(string? search, CancellationToken ct)
+    {
+        var term = (search ?? "").Trim();
+        if (term.Length < 2) return Array.Empty<object>();
+        if (term.Length > 100) term = term[..100];
+        var connectionInfo = new SqlConnectionStringBuilder
+        {
+            DataSource = config["ProjectSql:Server"] ?? throw new InvalidOperationException("SQL server missing."),
+            InitialCatalog = config["ProjectSql:Database"] ?? throw new InvalidOperationException("SQL database missing."),
+            UserID = config["bgeazrpowerapps:Username"] ?? throw new InvalidOperationException("SQL username missing."),
+            Password = config["bgeazrpowerapps:Password"] ?? throw new InvalidOperationException("SQL password missing."),
+            Encrypt = true, TrustServerCertificate = false, ConnectTimeout = 15
+        };
+        var matches = new List<object>();
+        await using var connection = new SqlConnection(connectionInfo.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT DISTINCT TOP (50) LTRIM(RTRIM(email)) AS Email,
+                LTRIM(RTRIM(fullName)) AS DisplayName
+            FROM [ukg].[Employee]
+            WHERE employmentStatus = 'A'
+              AND NULLIF(LTRIM(RTRIM(email)), '') IS NOT NULL
+              AND NULLIF(LTRIM(RTRIM(fullName)), '') IS NOT NULL
+              AND (fullName LIKE @contains OR email LIKE @contains)
+            ORDER BY DisplayName, Email
+            """;
+        command.Parameters.Add("@contains", System.Data.SqlDbType.NVarChar, 220).Value = "%" + term + "%";
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            matches.Add(new { id = 0, email = reader.GetString(0), displayName = reader.GetString(1) });
+        return matches;
+    }
+
     public async Task<object> Search(string? search, CancellationToken ct)
     {
         var server = config["ProjectSql:Server"] ?? throw new InvalidOperationException("Project SQL server missing.");
