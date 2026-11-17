@@ -1,4 +1,4 @@
-import type { Packet, Phase } from './types';
+import type { Packet, Phase, Person } from './types';
 
 export type GraphItem = { id: string; fields?: Record<string, unknown> };
 const value = (fields: Record<string, unknown>, key: string) => String(fields[key] ?? '');
@@ -10,6 +10,15 @@ const person = (fields: Record<string, unknown>) => {
   }
   return value(fields, 'UserLookupId') || value(fields, 'AuthorLookupId');
 };
+const lookupPerson = (fields: Record<string, unknown>, key: string): Person | null => {
+  const id = Number(fields[key + 'LookupId'] ?? 0);
+  return id > 0 ? { id, displayName: String(fields[key] ?? 'User #' + id), email: '' } : null;
+};
+const lookupPeople = (fields: Record<string, unknown>, key: string): Person[] => {
+  const raw = fields[key + 'LookupId'];
+  const ids = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[;,]/) : [];
+  return ids.map(v => Number(v)).filter(id => id > 0).map(id => ({ id, displayName: 'User #' + id, email: '' }));
+};
 export function mapPacket(item: GraphItem): Packet {
   const fields = item.fields ?? {};
   return {
@@ -20,6 +29,9 @@ export function mapPacket(item: GraphItem): Packet {
     createdBy: person(fields),
     siteAccess: value(fields, 'SiteAccess'),
     comments: value(fields, 'Comments'),
+    projectManager: lookupPerson(fields, 'RPLSs'),
+    secondaryApprover: lookupPerson(fields, 'SecondaryApprover'),
+    techs: lookupPeople(fields, 'Techs'),
     phases: []
   };
 }
