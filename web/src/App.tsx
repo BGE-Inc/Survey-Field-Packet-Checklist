@@ -15,6 +15,9 @@ export default function App() {
   const [draft, setDraft] = useState<Packet | null>(null);
   const [saving, setSaving] = useState(false);
   const [projectQuery, setProjectQuery] = useState('');
+  const [projectMode, setProjectMode] = useState<'existing' | 'new'>('existing');
+  const [projectModeTouched, setProjectModeTouched] = useState(false);
+  const [projectLookupLoading, setProjectLookupLoading] = useState(false);
   const [projectOptions, setProjectOptions] = useState<ProjectOption[]>([]);
   const [projectLookupError, setProjectLookupError] = useState('');
   const [search, setSearch] = useState('');
@@ -61,10 +64,11 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!draft || !account) return;
+    if (!draft || !account || projectMode !== 'existing') return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
+        setProjectLookupLoading(true);
         const token = await accessToken();
         const response = await fetch('/api/projects?search=' + encodeURIComponent(projectQuery), {
           headers: { Authorization: 'Bearer ' + token }, signal: controller.signal
@@ -74,11 +78,15 @@ export default function App() {
         setProjectLookupError('');
       } catch (e) {
         if (!controller.signal.aborted) { setProjectOptions([]); setProjectLookupError(e instanceof Error ? e.message : 'Project lookup failed'); }
-      }
+      } finally { if (!controller.signal.aborted) setProjectLookupLoading(false); }
     }, 300);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [draft !== null, projectQuery, account?.homeAccountId]);
-  const edit = (packet: Packet) => { setDraft(structuredClone(packet)); setProjectQuery(packet.jobNumbers); setError(''); };
+  }, [draft !== null, projectQuery, projectMode, account?.homeAccountId]);
+  useEffect(() => {
+    if (!draft?.id || projectModeTouched || projectLookupLoading || projectLookupError || !projectOptions.length) return;
+    if (projectOptions.some(p => p.projectNumber === draft.jobNumbers)) setProjectMode('existing');
+  }, [projectOptions, projectModeTouched, draft?.id, draft?.jobNumbers, projectLookupLoading, projectLookupError]);
+  const edit = (packet: Packet) => { setDraft(structuredClone(packet)); setProjectQuery(packet.jobNumbers); setProjectMode(packet.id ? 'new' : 'existing'); setProjectModeTouched(false); setError(''); };
   const updateDraft = (changes: Partial<Packet>) => setDraft(current => current ? { ...current, ...changes } : null);
   const updatePhase = (phaseId: number, changes: Partial<Phase>) =>
     setDraft(current => current ? { ...current, phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, ...changes } : p) } : null);
@@ -127,18 +135,29 @@ export default function App() {
           <div className="form">
             <section className="panel"><h2>General Information</h2>
               <label className="field">Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
-              <label className="field">Find Project<input value={projectQuery} onChange={e => setProjectQuery(e.target.value)} placeholder="Search active project number or name"/></label>
-              {projectLookupError && <p role="alert">{projectLookupError}</p>}
-              <label className="field">Project Number *
-                <select value={draft.jobNumbers} onChange={e => {
-                  const project = projectOptions.find(p => p.projectNumber === e.target.value);
-                  updateDraft({ jobNumbers: e.target.value, ...(project ? { jobNames: project.projectName } : {}) });
-                }}>
-                  <option value="">Select an active project</option>
-                  {draft.jobNumbers && !projectOptions.some(p => p.projectNumber === draft.jobNumbers) && <option value={draft.jobNumbers}>{draft.jobNumbers} (current)</option>}
-                  {projectOptions.map(p => <option key={p.projectNumber} value={p.projectNumber}>{p.projectNumber} — {p.projectName}</option>)}
-                </select>
-              </label>
+              <fieldset className="field" style={{ border: 0, padding: 0, margin: '12px 0' }}>
+                <legend>Project *</legend>
+                <div className="toolbar" style={{ justifyContent: 'flex-start' }}>
+                  <label><input type="radio" name="projectMode" checked={projectMode === 'existing'} onChange={() => { setProjectMode('existing'); setProjectModeTouched(true); }} /> Existing Project</label>
+                  <label><input type="radio" name="projectMode" checked={projectMode === 'new'} onChange={() => { setProjectMode('new'); setProjectModeTouched(true); }} /> New Project</label>
+                </div>
+              </fieldset>
+              {projectMode === 'existing' ? <>
+                <label className="field">Project Search<input value={projectQuery} onChange={e => setProjectQuery(e.target.value)} placeholder="Search active project number or name"/></label>
+                {projectLookupLoading && <p className="muted">Searching projects…</p>}
+                {projectLookupError && <p role="alert">{projectLookupError}</p>}
+                <label className="field">Project Number *
+                  <select value={draft.jobNumbers} onChange={e => {
+                    const project = projectOptions.find(p => p.projectNumber === e.target.value);
+                    updateDraft({ jobNumbers: e.target.value });
+                    if (project) setProjectQuery(project.projectNumber);
+                  }}>
+                    <option value="">Select an active project</option>
+                    {draft.jobNumbers && !projectOptions.some(p => p.projectNumber === draft.jobNumbers) && <option value={draft.jobNumbers}>{draft.jobNumbers} (saved value)</option>}
+                    {projectOptions.map(p => <option key={p.projectNumber} value={p.projectNumber}>{p.projectNumber} — {p.projectName}</option>)}
+                  </select>
+                </label>
+              </> : <label className="field">Project Number *<input value={draft.jobNumbers} onChange={e => updateDraft({ jobNumbers: e.target.value })} placeholder="Enter project number"/></label>}
               <label className="field">Site Access<textarea rows={4} value={draft.siteAccess ?? ''} onChange={e => updateDraft({ siteAccess: e.target.value })}/></label>
               <label className="field">Comments<textarea rows={4} value={draft.comments ?? ''} onChange={e => updateDraft({ comments: e.target.value })}/></label>
             </section>
