@@ -99,6 +99,27 @@ type StagedAttachment = { id: string; file: File };
 type PhaseFileQueue = Record<number, StagedAttachment[]>;
 type PhaseFileDeletes = Record<number, string[]>;
 
+function StagedAttachmentLink({ file }: { file: File }) {
+  const [previewUrl, setPreviewUrl] = useState('');
+  // A local Object URL lets users inspect a file before it is uploaded.
+  // Dispose of it whenever this queued file is removed or the form closes.
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  const canPreviewInBrowser = /\.(pdf|png|jpe?g|gif|webp|bmp|txt)$/i.test(file.name);
+  return <a className="phase-staged-name phase-staged-link"
+    href={previewUrl || undefined}
+    target={canPreviewInBrowser ? '_blank' : undefined}
+    rel={canPreviewInBrowser ? 'noopener noreferrer' : undefined}
+    download={canPreviewInBrowser ? undefined : file.name}
+    title={canPreviewInBrowser ? 'Preview file before saving' : 'Open file locally (download before saving)'}>
+    {file.name}
+  </a>;
+}
+
 function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnstage,
   pendingDeletes, onToggleDelete, saving, token, revision }: {
   packetId: number;
@@ -174,7 +195,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
       </div>;
     })}
     {staged.map(item => <div key={item.id} className="phase-attachment-file phase-attachment-staged">
-      <span className="phase-staged-name">{item.file.name}</span>
+      <StagedAttachmentLink file={item.file}/>
       <span className="muted">{sizeLabel(item.file.size)}</span>
       <span className="phase-file-status">Ready to upload</span>
       <button type="button" className="phase-file-action" disabled={saving}
