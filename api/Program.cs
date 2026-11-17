@@ -583,6 +583,13 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
         {
             return await tokenAcquisition.GetAccessTokenForUserAsync([scope], user: user);
         }
+        catch (MicrosoftIdentityWebChallengeUserException)
+        {
+            throw new InvalidOperationException(
+                "Microsoft Graph requires user consent for delegated SharePoint writes. " +
+                "Grant the API app registration " + scope +
+                " and DEV site access before enabling Graph:WriteAsSignedInUser.");
+        }
         catch (Microsoft.Identity.Client.MsalUiRequiredException)
         {
             throw new InvalidOperationException(
