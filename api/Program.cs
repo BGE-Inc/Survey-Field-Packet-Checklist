@@ -69,7 +69,11 @@ routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload, GraphList
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the save operation.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
-routes.MapGet("/people", () => Results.StatusCode(501));
+routes.MapGet("/people", async (string? search, GraphLists graph, CancellationToken ct) =>
+{
+    try { return Results.Ok(await graph.SearchPeople(search, ct)); }
+    catch (HttpRequestException ex) { return Results.Problem("Microsoft Graph people search failed. Verify User.Read.All application permission and admin consent.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
 routes.MapGet("/projects", async (string? search, ProjectLookup lookup, CancellationToken ct) =>
 {
     try { return Results.Ok(await lookup.Search(search, ct)); }
@@ -80,7 +84,9 @@ app.MapFallbackToFile("index.html");
 app.Run();
 
 record PhaseWrite(int PhaseId, string Phase, string? DueDate);
-record PacketWrite(string JobNames, string JobNumbers, string? SiteAccess, string? Comments, List<PhaseWrite> Phases);
+record PersonWrite(int Id, string? DisplayName, string? Email);
+record PacketWrite(string JobNames, string JobNumbers, string? SiteAccess, string? Comments, List<PhaseWrite> Phases,
+    PersonWrite? ProjectManager, List<PersonWrite>? Techs, PersonWrite? SecondaryApprover);
 
 sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
 {
@@ -224,6 +230,50 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
         return new { items, count = items.Count, parentId, readOnly = true };
     }
 
+
+    public async Task<object> SearchPeople(string? search, CancellationToken ct)
+    {
+        var term = (search ?? "").Trim();
+        if (term.Length < 2) return Array.Empty<object>();
+        if (term.Length > 80) term = term[..80];
+        // Graph users are directory identities; their Entra IDs are NOT SharePoint person lookup IDs.
+        // Return site lookup IDs by joining the site's User Information List on email.
+        var (siteId, _, _) = await ResolveLists(ct);
+        var escaped = term.Replace("'", "''");
+        var filter = Uri.EscapeDataString($"startswith(displayName,'{escaped}') or startswith(mail,'{escaped}') or startswith(userPrincipalName,'{escaped}')");
+        var directory = await Get($"users?$select=id,displayName,mail,userPrincipalName&$filter={filter}&$top=30", ct);
+        var siteUsers = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        // Site user information list may be hidden from Graph list enumeration in some tenants.
+        var lists = await Get($"sites/{Uri.EscapeDataString(siteId)}/lists?$select=id,displayName&$top=200", ct);
+        var userList = lists.GetProperty("value").EnumerateArray().FirstOrDefault(x =>
+            string.Equals(x.GetProperty("displayName").GetString(), "User Information List", StringComparison.OrdinalIgnoreCase));
+        if (userList.ValueKind != JsonValueKind.Object) return Array.Empty<object>();
+        var listId = userList.GetProperty("id").GetString();
+        string? next = $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(listId!)}/items?$expand=fields&$top=200";
+        while (next is not null)
+        {
+            var page = await Get(next, ct);
+            foreach (var item in page.GetProperty("value").EnumerateArray())
+            {
+                var fields = item.GetProperty("fields");
+                var email = fields.TryGetProperty("EMail", out var em) ? em.ToString() :
+                    fields.TryGetProperty("Email", out em) ? em.ToString() : "";
+                if (!string.IsNullOrWhiteSpace(email) && int.TryParse(item.GetProperty("id").GetString(), out var lookupId))
+                    siteUsers[email] = lookupId;
+            }
+            next = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
+            if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected Graph pagination URL.");
+        }
+        return directory.GetProperty("value").EnumerateArray().Select(x =>
+        {
+            var email = x.TryGetProperty("mail", out var mail) && mail.ValueKind == JsonValueKind.String
+                ? mail.GetString() : null;
+            email ??= x.GetProperty("userPrincipalName").GetString();
+            return new { id = email is not null && siteUsers.TryGetValue(email, out var id) ? id : 0,
+                displayName = x.GetProperty("displayName").GetString(), email };
+        }).Where(x => x.id > 0).ToArray();
+    }
     private async Task<JsonElement> SendJson(HttpMethod method, string path, object? body, CancellationToken ct)
     {
         var token = await _credential.GetTokenAsync(
@@ -256,7 +306,11 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
             ["JobNames"] = input.JobNames.Trim(),
             ["JobNumbers"] = input.JobNumbers.Trim(),
             ["SiteAccess"] = input.SiteAccess ?? "",
-            ["Comments"] = input.Comments ?? ""
+            ["Comments"] = input.Comments ?? "",
+            ["RPLSsLookupId"] = input.ProjectManager?.Id,
+            ["SecondaryApproverLookupId"] = input.SecondaryApprover?.Id,
+            ["TechsLookupId@odata.type"] = "Collection(Edm.Int32)",
+            ["TechsLookupId"] = (input.Techs ?? []).Select(x => x.Id).ToArray()
         };
         JsonElement parent;
         if (id is null)
