@@ -214,8 +214,20 @@ sealed class SurveyDocumentLibrary(
                 parsed == rowId);
     }
 
-    private async Task<JsonElement> FileListItem(Library library, string driveItemId, CancellationToken ct) =>
-        await Get($"{Drive(library)}/items/{Uri.EscapeDataString(driveItemId)}/listItem?$expand=fields", ct);
+    private async Task<JsonElement> FileListItem(Library library, string driveItemId, CancellationToken ct)
+    {
+        var path = $"{Drive(library)}/items/{Uri.EscapeDataString(driveItemId)}/listItem?$expand=fields";
+        for (var attempt = 0; ; attempt++)
+        {
+            try { return await Get(path, ct); }
+            catch (HttpRequestException ex) when (
+                ex.StatusCode == HttpStatusCode.NotFound && attempt < 3)
+            {
+                // The list-item metadata can lag briefly behind a Graph upload.
+                await Task.Delay(250 * (attempt + 1), ct);
+            }
+        }
+    }
 
     private async Task<List<StoredFile>> ListForLocation(PhaseLocation location, CancellationToken ct)
     {
@@ -334,8 +346,18 @@ sealed class SurveyDocumentLibrary(
                 $"/items/{Uri.EscapeDataString(listItemId)}/fields";
             await Json(HttpMethod.Patch, patchPath,
                 new Dictionary<string, object> { [location.Library.PhaseColumn] = location.RowId }, ct);
-            var verified = await FileListItem(location.Library, driveItemId, ct);
-            if (!MatchingPhase(verified, location.Library.PhaseColumn, location.RowId))
+            var verifiedPhase = false;
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                var verified = await FileListItem(location.Library, driveItemId, ct);
+                if (MatchingPhase(verified, location.Library.PhaseColumn, location.RowId))
+                {
+                    verifiedPhase = true;
+                    break;
+                }
+                if (attempt < 3) await Task.Delay(250 * (attempt + 1), ct);
+            }
+            if (!verifiedPhase)
                 throw new InvalidOperationException("Uploaded file's PhaseID could not be verified.");
         }
         catch
