@@ -67,20 +67,47 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         var email = AuthenticatedEmail(contextAccessor.HttpContext?.User);
         if (string.IsNullOrWhiteSpace(email))
             throw new InvalidOperationException("The signed-in user has no employee email claim.");
-        await using var cmd = new SqlCommand("""
-            SELECT TOP (1) CONVERT(NVARCHAR(50), [number])
-            FROM [ukg].[Employee]
-            WHERE LOWER(LTRIM(RTRIM(email))) = LOWER(@Email)
-              AND [number] IS NOT NULL
-            ORDER BY snapshotDate DESC
-            """, connection, transaction);
-        cmd.Parameters.Add("@Email", SqlDbType.NVarChar, 320).Value = email;
-        var employeeNumber = (await cmd.ExecuteScalarAsync(ct))?.ToString();
-        if (string.IsNullOrWhiteSpace(employeeNumber))
-            throw new InvalidOperationException(
-                "Your signed-in account could not be matched to ukg.Employee.number. " +
-                "Ask an administrator to verify the email in UKG before saving.");
-        return employeeNumber;
+
+        async Task<string?> FindUniqueEmployee(string candidate)
+        {
+            // A person may have multiple UKG snapshots. Accept the result only
+            // when every matching snapshot resolves to the same employee number.
+            await using var command = new SqlCommand("""
+                SELECT DISTINCT CONVERT(NVARCHAR(50), [number])
+                FROM [ukg].[Employee]
+                WHERE LOWER(LTRIM(RTRIM(email))) = LOWER(@Email)
+                  AND NULLIF(LTRIM(RTRIM(CONVERT(NVARCHAR(50), [number]))), '') IS NOT NULL
+                """, connection, transaction);
+            command.Parameters.Add("@Email", SqlDbType.NVarChar, 320).Value = candidate;
+            var employeeNumbers = new List<string>();
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+                employeeNumbers.Add(reader.GetString(0));
+            return employeeNumbers.Count == 1 ? employeeNumbers[0] : null;
+        }
+
+        var employeeNumber = await FindUniqueEmployee(email);
+        if (!string.IsNullOrWhiteSpace(employeeNumber)) return employeeNumber;
+
+        // Some employees sign into the DEV app using a separate admin Entra
+        // identity (e.g., ADM.First.Last@company) while UKG stores the
+        // standard employee email. Apply this tenant-specific convention ONLY
+        // when explicitly enabled, only for the configured prefix, and only
+        // when UKG resolves the candidate to exactly one employee number.
+        // Production installations should use a verified account-alias map.
+        var prefix = config["EmployeeIdentity:AdminAccountPrefix"]?.Trim();
+        var at = email.IndexOf('@');
+        if (!string.IsNullOrWhiteSpace(prefix) && at > prefix.Length &&
+            email[..at].StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var standardEmail = email[prefix.Length..];
+            employeeNumber = await FindUniqueEmployee(standardEmail);
+            if (!string.IsNullOrWhiteSpace(employeeNumber)) return employeeNumber;
+        }
+
+        throw new InvalidOperationException(
+            "The signed-in Microsoft account could not be mapped uniquely to ukg.Employee.number. " +
+            "Verify its UKG email address, or configure a verified admin-account alias before saving.");
     }
 
     private async Task<string> ResolveWritePerson(SqlConnection connection, SqlTransaction transaction, PersonWrite person, CancellationToken ct)
