@@ -50,7 +50,7 @@ Documents/
       <guid>_Notes.docx
 ```
 
-After upload, the API sets the document library's `PhaseID` column to the SQL phase row ID and verifies it. Listing/deletion verify the SQL relationship and document metadata. The frontend stages files until **Save Checklist**; its existing retry behavior is preserved if any file operation fails. Files are limited to 25 MB each. Do not delete SQL phases that have associated files until those documents have been cleaned up; deleting a phase row does not automatically delete documents.
+The API sets and verifies the document library's `PhaseID` column **on the phase folder itself and on every uploaded file**. Existing `phase-<ID>` folders created by older builds are backfilled when their phase attachments are next loaded or uploaded. Listing/deletion verify the SQL relationship and document metadata. The frontend stages files until **Save Checklist**; its existing retry behavior is preserved if any file operation fails. Files are limited to 25 MB each. Do not delete SQL phases that have associated files until those documents have been cleaned up; deleting a phase row does not automatically delete documents.
 
 **Graph permissions:** Uses the existing Graph app registration (`Graph:ClientId`, `Graph:ClientSecret`, `Graph:TenantId` loaded from Azure Key Vault) with **write access to the DEV SharePoint site/document library**. Unlike the previous list-item attachment design, the API no longer needs the SharePoint REST delegated OBO attachment flow. Graph-created document audit columns show the app identity; the real checklist requester is recorded in SQL as `CreatedByNumber`.
 
