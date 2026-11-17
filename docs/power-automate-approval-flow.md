@@ -25,7 +25,7 @@ A CAS update requires Status = Pending Approval, ApprovalDispatchStatus = NotSta
 1. In https://make.powerautomate.com select the **DEV** environment and **Create > Instant cloud flow**. Name it **Survey Field Packet - DEV - Submit for Approval**. Choose **When an HTTP request is received**.
 2. Set **Who can trigger the flow?** to **Specific users in my tenant**, restricted to the **service principal object ID** of the Graph app registration used by the API (the service principal's *Enterprise applications* object ID, **not** the App registration client ID). This requires an OAuth bearer token from the API with audience **https://service.flow.microsoft.com/**. Do not use "Anyone" for production.
 3. Set the JSON schema to:
-   \`\`\`json
+   ```json
    {
      "type": "object",
      "properties": {
@@ -36,19 +36,19 @@ A CAS update requires Status = Pending Approval, ApprovalDispatchStatus = NotSta
      },
      "required": ["eventType", "checklistId", "dispatchId"]
    }
-   \`\`\`
-4. Immediately add **Response** with status **202** and a small body such as \`{"accepted":true}\`. Place this **before** the long-running approval. All actions after Response continue executing; the C# caller doesn't wait for the approver.
-5. Add a **Condition** asserting \`eventType\` equals \`ChecklistSubmitted\`. If not, terminate the run. The C# code sends only this event.
+   ```
+4. Immediately add **Response** with status **202** and a small body such as `{"accepted":true}`. Place this **before** the long-running approval. All actions after Response continue executing; the C# caller doesn't wait for the approver.
+5. Add a **Condition** asserting `eventType` equals `ChecklistSubmitted`. If not, terminate the run. The C# code sends only this event.
 6. Add **SQL Server – Get row (V2)** using:
-   - Server: \`bgeazrpowerapps.database.windows.net\`
-   - Database: \`bgeazrpowerappsDB\`
-   - Table: \`dbo.Survey_FieldPacketChecklists\`
-   - Row ID: \`checklistId\` from the trigger.
-7. Check that SQL \`ApprovalDispatchId\` equals the trigger \`dispatchId\` and that the checklist's Status is \`Pending Approval\`. A very fast flow may run while ApprovalDispatchStatus is \`Starting\`; after the API receives the 202 response it becomes \`Sent\`. Both are normal.
-8. Determine the approver's employee number: choose **SecondaryApproverNumber** when nonempty; otherwise **ProjectManagerNumber**. Use **Get rows (V2)** on \`ukg.Employee\` filtered by employee \`number\`, order latest \`snapshotDate\` first, Top Count = 1, and use the returned employee \`email\` for the approval recipient. The app stores only employee *numbers* in the checklist table.
-9. Optionally **Get rows (V2)** from \`dbo.Survey_FieldPacketPhases\` using \`ParentID eq <checklistId>\` to build a phase/task summary. For attachments, use SharePoint **Get files (properties only)** on the DEV document library and associate each file with the SQL phase row ID via the SharePoint **PhaseID** Number column. Do not use the logical phase sequence number.
+   - Server: `bgeazrpowerapps.database.windows.net`
+   - Database: `bgeazrpowerappsDB`
+   - Table: `dbo.Survey_FieldPacketChecklists`
+   - Row ID: `checklistId` from the trigger.
+7. Check that SQL `ApprovalDispatchId` equals the trigger `dispatchId` and that the checklist's Status is `Pending Approval`. A very fast flow may run while ApprovalDispatchStatus is `Starting`; after the API receives the 202 response it becomes `Sent`. Both are normal.
+8. Determine the approver's employee number: choose **SecondaryApproverNumber** when nonempty; otherwise **ProjectManagerNumber**. Use **Get rows (V2)** on `ukg.Employee` filtered by employee `number`, order latest `snapshotDate` first, Top Count = 1, and use the returned employee `email` for the approval recipient. The app stores only employee *numbers* in the checklist table.
+9. Optionally **Get rows (V2)** from `dbo.Survey_FieldPacketPhases` using `ParentID eq <checklistId>` to build a phase/task summary. For attachments, use SharePoint **Get files (properties only)** on the DEV document library and associate each file with the SQL phase row ID via the SharePoint **PhaseID** Number column. Do not use the logical phase sequence number.
 10. Add **Approvals – Start and wait for an approval**, with Type **Approve/Reject – First to respond**, Assigned to the employee email from step 8, Title containing JobName + checklist ID, and Details containing JobNumber, Region, SiteAccess, Comments, phases, and a link to a deployed web app if available. Do not use localhost:5173 in a Teams approval for other users.
-11. Add a **Condition** checking the exact approval Outcome. If Approved, **SQL Server – Update row (V2)**: Status = \`Approved\`, ApprovedAtUtc = \`utcNow()\`, ApproverComments = response comments. If Rejected, set Status = \`Pending Changes\` and save the comments to ApproverComments. Test the case-sensitive outcome values in DEV.
+11. Add a **Condition** checking the exact approval Outcome. If Approved, **SQL Server – Update row (V2)**: Status = `Approved`, ApprovedAtUtc = `utcNow()`, ApproverComments = response comments. If Rejected, set Status = `Pending Changes` and save the comments to ApproverComments. Test the case-sensitive outcome values in DEV.
 12. Notify the requester by looking up CreatedByNumber in UKG and using a Teams or Outlook action. Add a timeout/recovery branch for abandoned approvals. Long-running flow runs have a maximum lifetime (currently 30 days).
 
 The flow must have SQL Server connector permissions, which are Premium. Flow administration/connection ownership should use an organization-managed service identity where appropriate.
@@ -56,9 +56,9 @@ The flow must have SQL Server connector permissions, which are Premium. Flow adm
 ## Connect the backend to the HTTP trigger
 
 1. Save the flow. Copy the **HTTP POST URL** from its request trigger.
-2. Save the URL as a **Key Vault secret** in \`kv-surveyfieldpkt-dev\` named \`ApprovalWorkflow--TriggerUrl\`. **Never** paste it into the React source or commit it to Git.
-3. Confirm that Key Vault already holds \`Graph--TenantId\`, \`Graph--ClientId\`, and \`Graph--ClientSecret\`, used by the existing backend Graph app registration. The C# approval dispatcher acquires a token for \`https://service.flow.microsoft.com/.default\`.
-4. Change \`ApprovalWorkflow:Enabled\` in \`api/appsettings.Development.json\` to \`true\` (or set \`ApprovalWorkflow__Enabled=true\` in the API process environment) and restart the API.
+2. Save the URL as a **Key Vault secret** in `kv-surveyfieldpkt-dev` named `ApprovalWorkflow--TriggerUrl`. **Never** paste it into the React source or commit it to Git.
+3. Confirm that Key Vault already holds `Graph--TenantId`, `Graph--ClientId`, and `Graph--ClientSecret`, used by the existing backend Graph app registration. The C# approval dispatcher acquires a token for `https://service.flow.microsoft.com/.default`.
+4. Change `ApprovalWorkflow:Enabled` in `api/appsettings.Development.json` to `true` (or set `ApprovalWorkflow__Enabled=true` in the API process environment) and restart the API.
 
 If the approval flow URL has not been configured or Enabled is false, the API **does not send approvals**. Checklist saves still work and the user sees a notice.
 
@@ -76,4 +76,4 @@ If the approval flow URL has not been configured or Enabled is false, the API **
 
 - Implemented: API-to-HTTP-trigger handoff for **new checklists**, after all attachment operations, with duplicate suppression.
 - Not implemented yet: approval flow creation in the Power Automate tenant, resubmission from Pending Changes, automatic recovery of ambiguous dispatches, reminders, PDF generation, and region-based admin authorization.
-- The current API still saves the initial SQL checklist with Status = \`Pending Approval\`; only its separate dispatch state indicates whether the external approval was actually accepted. For production, plan an outbox/queue and reconciliation process so a browser closing before calling /submit cannot leave a request unnotified.
+- The current API still saves the initial SQL checklist with Status = `Pending Approval`; only its separate dispatch state indicates whether the external approval was actually accepted. For production, plan an outbox/queue and reconciliation process so a browser closing before calling /submit cannot leave a request unnotified.
