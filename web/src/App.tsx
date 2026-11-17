@@ -94,6 +94,83 @@ function PeoplePicker({ label, multiple = false, value, onChange, token }: { lab
     </div>}
   </div>;
 }
+type PhaseFile = { id: string; name: string; size: number; url: string };
+function PhaseAttachments({ packetId, phaseId, enabled, token }: {
+  packetId: number; phaseId: number; enabled: boolean; token: () => Promise<string>;
+}) {
+  const [files, setFiles] = useState<PhaseFile[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const base = '/api/packets/' + packetId + '/phases/' + phaseId + '/attachments';
+  const load = async () => {
+    if (!enabled) return;
+    setLoading(true);
+    try {
+      const auth = await token();
+      const response = await fetch(base, { headers: { Authorization: 'Bearer ' + auth } });
+      if (!response.ok) throw new Error('Unable to retrieve attachments (HTTP ' + response.status + ')');
+      setFiles(await response.json() as PhaseFile[]);
+      setError('');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Unable to retrieve attachments.'); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { void load(); }, [packetId, phaseId, enabled]);
+  const upload = async (selected: FileList | null) => {
+    if (!selected?.length || !enabled) return;
+    setBusy(true); setError('');
+    try {
+      const auth = await token();
+      for (const file of Array.from(selected)) {
+        if (file.size > 25 * 1024 * 1024) throw new Error(file.name + ' exceeds the 25 MB limit.');
+        const response = await fetch(base + '/' + encodeURIComponent(file.name), {
+          method: 'PUT',
+          headers: { Authorization: 'Bearer ' + auth, 'Content-Type': 'application/octet-stream' },
+          body: file
+        });
+        if (!response.ok) {
+          const detail = await response.json().catch(() => null) as { error?: string; detail?: string } | null;
+          throw new Error(detail?.error ?? detail?.detail ?? ('Upload failed (HTTP ' + response.status + ')'));
+        }
+      }
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Upload failed.'); }
+    finally { setBusy(false); if (fileInput.current) fileInput.current.value = ''; }
+  };
+  const remove = async (file: PhaseFile) => {
+    if (!window.confirm('Delete ' + file.name + ' from this phase?')) return;
+    setBusy(true); setError('');
+    try {
+      const auth = await token();
+      const response = await fetch(base + '/' + encodeURIComponent(file.id), {
+        method: 'DELETE', headers: { Authorization: 'Bearer ' + auth }
+      });
+      if (!response.ok) throw new Error('Could not delete attachment (HTTP ' + response.status + ')');
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Delete failed.'); }
+    finally { setBusy(false); }
+  };
+  return <div className="phase-attachments">
+    <strong>Attachments</strong>
+    {!enabled ? <p className="muted">Save this checklist and phase first to enable attachments.</p> : <>
+      {loading && <p className="muted">Loading attachments…</p>}
+      {!loading && files.length === 0 && <p className="muted">No attachments uploaded.</p>}
+      {files.map(file => <div key={file.id} className="phase-attachment-file">
+        <a href={file.url} target="_blank" rel="noopener noreferrer">{file.name}</a>
+        <span className="muted">{Math.max(1, Math.ceil(file.size / 1024))} KB</span>
+        <button type="button" className="phase-icon-button" title="Delete attachment"
+          aria-label={'Delete ' + file.name} disabled={busy} onClick={() => void remove(file)}>✕</button>
+      </div>)}
+      <label className="phase-upload-control">
+        <input ref={fileInput} type="file" multiple disabled={busy}
+          onChange={event => { void upload(event.target.files); }}/>
+        <span>{busy ? 'Working…' : '+ Attach files (up to 25 MB each)'}</span>
+      </label>
+      {error && <p className="muted" role="alert">{error}</p>}
+    </>}
+  </div>;
+}
 type ProjectOption = { projectNumber: string; projectName: string };
 
 type ProjectComboProps = {
@@ -409,10 +486,9 @@ export default function App() {
                 <datalist id={'survey-type-options-' + p.phaseId}>
                   {taskOptions.types.map(type => <option key={type} value={type}/>)}
                 </datalist>
-                <div className="phase-attachments">
-                  <strong>Attachments</strong>
-                  <p className="muted">Attachments will be stored in this phase's SharePoint document folder. Upload integration is not connected yet.</p>
-                </div>
+                <PhaseAttachments packetId={draft.id} phaseId={p.phaseId}
+                  enabled={draft.id > 0 && Boolean(selected?.phases.some(previous => previous.phaseId === p.phaseId))}
+                  token={accessToken}/>
               </div>)}
               <button disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save to SharePoint'}</button>
             </section>
