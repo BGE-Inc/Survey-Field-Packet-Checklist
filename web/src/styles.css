@@ -385,3 +385,167 @@ button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
   .form .general-info-scroll,
   .form .phase-scroll-area{scroll-behavior:auto}
 }
+
+
+/* Refined survey phase editor: compact, collapsible cards with visual grouping. */
+.form .phase-panel{background:#fff}
+.form .phase-panel-title{display:flex;align-items:center;gap:10px;min-width:0}
+.form .phase-total-count{
+  display:grid;place-items:center;min-width:27px;height:27px;padding:0 7px;
+  background:#f2e9f4;border:1px solid #e8d5ea;border-radius:9px;
+  color:#6d2870;font-size:12px;font-weight:700;
+}
+.form .phase-panel-heading{margin-bottom:0}
+.form .phase-scroll-area{
+  gap:12px;
+  padding:10px;
+  background:#f7f6f9;
+  border:1px solid #efebf0;
+  border-radius:10px;
+}
+.form .phase-card{
+  display:flex;flex-direction:column;gap:0;
+  padding:0;overflow:visible;
+  border:1px solid #e3dfe8;
+  border-radius:9px;
+  background:#fff;
+  box-shadow:0 2px 6px #24242408;
+}
+.form .phase-card-header{
+  display:flex;align-items:center;gap:12px;
+  padding:12px 14px;
+  border-radius:8px 8px 0 0;
+  border-bottom:1px solid #ebe6ee;
+  background:#fcfafc;
+}
+.form .phase-card-collapsed .phase-card-header{
+  border-bottom:0;
+  border-radius:8px;
+}
+.form .phase-index{
+  display:grid;place-items:center;flex:none;
+  width:37px;height:37px;border-radius:10px;
+  color:#6b286b;background:#f1e4f2;
+  font-size:13px;font-weight:750;letter-spacing:.02em;
+}
+button.phase-card-toggle:not(.item){
+  display:flex;flex:1 1 auto;flex-direction:column;align-items:flex-start;
+  justify-content:center;gap:3px;min-width:0;min-height:37px;
+  padding:0;background:transparent;border:0;border-radius:4px;
+  color:#25212b;text-align:left;font-size:14px;font-weight:650;
+}
+button.phase-card-toggle:not(.item):hover{
+  background:transparent;color:#742774;
+}
+.form .phase-card-name{
+  display:block;max-width:100%;
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+}
+.form .phase-card-summary{
+  font-size:11px;font-weight:500;color:#716c75;
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+  max-width:100%;
+}
+.form .phase-card-tools{display:flex;align-items:center;gap:4px;margin-left:auto;flex:none}
+button.phase-card-collapse-button:not(.item),
+button.phase-card-delete:not(.item){
+  display:grid;place-items:center;
+  width:31px;height:31px;min-height:31px;
+  padding:0;border:1px solid transparent;border-radius:7px;
+  background:transparent;color:#716777;
+  font-size:19px;font-weight:400;
+}
+button.phase-card-collapse-button:not(.item):hover,
+button.phase-card-delete:not(.item):hover{background:#f2e9f4;color:#702775}
+button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
+.form .phase-card-body{
+  display:flex;flex-direction:column;gap:16px;
+  padding:15px 14px 14px;
+  min-width:0;
+}
+.form .phase-card-body[hidden]{display:none}
+.form .phase-top{
+  display:grid;grid-template-columns:minmax(0,1.4fr) minmax(150px,.8fr);
+  align-items:end;gap:12px;
+}
+.form .phase-card .field{min-width:0}
+.form .phase-card .field input{
+  border-color:#d2cdd5;border-radius:5px;min-width:0;
+}
+.form .phase-task-section{
+  display:flex;flex-direction:column;gap:11px;
+  min-width:0;padding:13px 12px;
+  background:#f7f7fa;
+  border:1px solid #eae8ee;border-radius:8px;
+}
+.form .phase-task-header{
+  padding:0;gap:10px;align-items:center;
+}
+.form .phase-task-title{display:flex;flex-direction:column;gap:3px;min-width:0}
+.form .phase-task-title h3{
+  margin:0;color:#34233e;font-size:13px;font-weight:700;
+}
+.form .phase-task-title span{color:#77717d;font-size:11px}
+.form .phase-task-header button:not(.item){
+  padding:7px 10px;min-height:31px;flex:none;
+  border-radius:6px;font-size:12px;
+}
+.form .phase-task-empty{
+  display:flex;align-items:center;gap:10px;
+  padding:12px;min-height:50px;
+  border:1px dashed #d7d0dc;
+  border-radius:7px;
+  background:#fff;
+  color:#6d6670;font-size:12px;font-weight:400;
+}
+.form .phase-task-empty-icon{
+  display:grid;place-items:center;flex:none;
+  width:27px;height:27px;background:#f0e9f3;border-radius:7px;
+  color:#742774;font-size:18px;
+}
+.form .phase-task-columns{
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.4fr) 32px;
+  border:0;padding:0 9px 0;
+  text-align:left;font-size:11px;color:#746879;font-weight:600;
+}
+.form .phase-task-row{
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.4fr) 32px;
+  gap:8px;align-items:center;
+  padding:9px;background:#fff;
+  border:1px solid #e8e4eb;border-radius:7px;
+}
+.form .phase-task-row .phase-task-input{min-width:0}
+.form .phase-task-row .field input{background:#fff;border-color:#ded9e2}
+.form .phase-card .phase-attachments{
+  padding:12px;
+  background:#faf9fb;
+  border:1px solid #eeebf1;border-radius:8px;
+  gap:8px;
+}
+.form .phase-card .phase-attachments strong{
+  font-size:13px;color:#34233e;
+}
+.form .phase-card .phase-attachments p.muted{
+  padding:0;margin:0;
+  background:transparent;color:#817985;font-size:12px;
+}
+.form .phase-card .phase-attachment-hint{
+  font-size:11px;color:#817985;
+}
+@media(max-width:1100px){
+  .form .phase-task-columns,
+  .form .phase-task-row{
+    grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.25fr) 32px;
+  }
+}
+@media(max-width:700px){
+  .form .phase-card-header{gap:8px;padding:10px}
+  .form .phase-card-body{padding:12px;gap:12px}
+  .form .phase-top{grid-template-columns:minmax(0,1fr)}
+  .form .phase-top .field{grid-column:auto;grid-row:auto}
+  .form .phase-task-row{grid-template-columns:minmax(0,1fr) 32px;align-items:start}
+  .form .phase-task-row .phase-task-input{grid-column:1}
+  .form .phase-task-row .phase-icon-button{grid-column:2;grid-row:1}
+  .form .phase-task-columns{display:none}
+  .form .phase-task-section{padding:10px}
+}
