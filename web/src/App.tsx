@@ -190,12 +190,12 @@ function CatalogCombo({ label, value, options, onChange, disabled = false }: {
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
   }, [open]);
-  useEffect(() => { setActive(0); }, [search, options]);
+  useEffect(() => { setActive(0); }, [search, options.length]);
   const choose = (option: string) => { onChange(option); setSearch(''); setOpen(false); };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') { setOpen(false); return; }
     if (event.key === 'ArrowDown') {
-      event.preventDefault(); setOpen(true); setActive(index => Math.min(index + 1, filtered.length - 1));
+      event.preventDefault(); setOpen(true); setActive(index => filtered.length ? Math.min(index + 1, filtered.length - 1) : 0);
     }
     if (event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); setActive(index => Math.max(0, index - 1)); }
     if (event.key === 'Enter' && open && filtered[active]) { event.preventDefault(); choose(filtered[active]); }
@@ -567,6 +567,7 @@ export default function App() {
               <div className="checklist-form-footer-copy">
                 <strong>{draft.id ? 'Save changes' : 'Save new checklist'}</strong>
                 <span>Save the checklist, phases, and survey tasks together. Attachments are uploaded after the first save.</span>
+                {error && <span className="checklist-form-footer-error" role="alert">{error}</span>}
               </div>
               <button type="button" className="checklist-save-button" disabled={saving}
                 onClick={() => void save()}>{saving ? 'Saving…' : 'Save Checklist'}</button>
