@@ -264,45 +264,63 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
 
     public async Task<object> ReadSurveyTaskOptions(CancellationToken ct)
     {
-        var (siteId, _, phaseListId) = await ResolveLists(ct);
+        // Survey types are maintained centrally in the DEV Task Catalog list, not inferred
+        // from historical phase submissions. Never depend on the default Title column.
+        var (siteId, _, _) = await ResolveLists(ct);
+        var catalogName = Required(config, "SharePoint:TaskCatalogListName");
+        string? listId = null;
+        string? pageUrl = $"sites/{Uri.EscapeDataString(siteId)}/lists?$select=id,displayName&$top=200";
+        while (pageUrl is not null)
+        {
+            var page = await Get(pageUrl, ct);
+            foreach (var list in page.GetProperty("value").EnumerateArray())
+            {
+                if (string.Equals(list.GetProperty("displayName").GetString(), catalogName, StringComparison.OrdinalIgnoreCase))
+                    listId = list.GetProperty("id").GetString();
+            }
+            pageUrl = page.TryGetProperty("@odata.nextLink", out var paging) ? paging.GetString() : null;
+            if (pageUrl is not null && !pageUrl.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected Graph pagination URL.");
+        }
+        if (listId is null) throw new InvalidOperationException($"SharePoint task catalog '{catalogName}' was not found in the DEV site.");
+
         var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var subtypeByType = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-        string? next = $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(phaseListId)}/items?$expand=fields&$top=100";
-        while (next is not null)
+        pageUrl = $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(listId)}/items?$expand=fields&$top=100";
+        while (pageUrl is not null)
         {
-            var page = await Get(next, ct);
+            var page = await Get(pageUrl, ct);
             foreach (var item in page.GetProperty("value").EnumerateArray())
             {
-                if (!item.TryGetProperty("fields", out var fields) ||
-                    !fields.TryGetProperty("Tasks", out var rawTasks)) continue;
-                try
+                if (!item.TryGetProperty("fields", out var fields)) continue;
+
+                // SharePoint may expose a Yes/No column as JSON boolean or a text
+                // column containing "Yes", "True" or "1".
+                if (fields.TryGetProperty("IsActive", out var active))
                 {
-                    using var doc = rawTasks.ValueKind == JsonValueKind.String
-                        ? JsonDocument.Parse(rawTasks.GetString() ?? "[]")
-                        : JsonDocument.Parse(rawTasks.GetRawText());
-                    if (doc.RootElement.ValueKind != JsonValueKind.Array) continue;
-                    foreach (var task in doc.RootElement.EnumerateArray())
-                    {
-                        if (task.ValueKind != JsonValueKind.Object) continue;
-                        var type = task.TryGetProperty("Type", out var t) ? t.ToString().Trim() : "";
-                        var subType = task.TryGetProperty("SubType", out var s) ? s.ToString().Trim() : "";
-                        if (string.IsNullOrWhiteSpace(type)) continue;
-                        types.Add(type);
-                        if (!subtypeByType.TryGetValue(type, out var subtypes))
-                            subtypeByType[type] = subtypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        if (!string.IsNullOrWhiteSpace(subType)) subtypes.Add(subType);
-                    }
+                    var activeText = active.ToString().Trim();
+                    if (!string.Equals(activeText, "true", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(activeText, "yes", StringComparison.OrdinalIgnoreCase) &&
+                        activeText != "1")
+                        continue;
                 }
-                catch (JsonException) { /* Legacy malformed Tasks rows are ignored for suggestions. */ }
+                var type = fields.TryGetProperty("SurveyType", out var t) ? t.ToString().Trim() : "";
+                var subType = fields.TryGetProperty("SurveySubType", out var s) ? s.ToString().Trim() : "";
+                if (string.IsNullOrWhiteSpace(type) || string.IsNullOrWhiteSpace(subType)) continue;
+                types.Add(type);
+                if (!subtypeByType.TryGetValue(type, out var values))
+                    subtypeByType[type] = values = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                values.Add(subType);
             }
-            next = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
-            if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Unexpected Graph paging URL.");
+            pageUrl = page.TryGetProperty("@odata.nextLink", out var paging) ? paging.GetString() : null;
+            if (pageUrl is not null && !pageUrl.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected Graph pagination URL.");
         }
-        return new
-        {
-            types = types.OrderBy(x => x).ToArray(),
-            subtypes = subtypeByType.ToDictionary(kvp => kvp.Key, kvp => kvp.Value.OrderBy(x => x).ToArray())
+
+        return new {
+            types = types.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray(),
+            subtypes = subtypeByType.ToDictionary(kvp => kvp.Key,
+                kvp => kvp.Value.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray())
         };
     }
 
