@@ -52,7 +52,7 @@ routes.MapGet("/packets", async (GraphLists graph, CancellationToken ct) =>
 });
 routes.MapGet("/packets/{id:int}", async (int id, GraphLists graph, CancellationToken ct) =>
 {
-    try { return Results.Json(new { item = await graph.ReadPacket(id, ct), users = await graph.ReadSiteUsers(ct) }); }
+    try { return Results.Json(new { item = await graph.ReadPacketForDisplay(id, ct), users = await graph.ReadSiteUsers(ct) }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (HttpRequestException) { return Results.Problem("SharePoint request failed.", statusCode: 502); }
 });
@@ -244,6 +244,45 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
 
     public async Task<JsonElement> ReadPacket(int id, CancellationToken ct) =>
         await Get($"{await ListPath(ct)}/{id}?$expand=fields", ct);
+
+    // Graph often returns only LookupId values by default, and multi-person
+    // fields (such as Techs) may be absent unless explicitly selected.
+    // Enrich only the display response; keep read/write validation unchanged.
+    public async Task<JsonElement> ReadPacketForDisplay(int id, CancellationToken ct)
+    {
+        var item = await ReadPacket(id, ct);
+        try
+        {
+            var selected = await Get(
+                $"{await ListPath(ct)}/{id}?$expand=fields($select=User,RPLSs,SecondaryApprover,Techs)", ct);
+            if (!selected.TryGetProperty("fields", out var extraFields) ||
+                extraFields.ValueKind != JsonValueKind.Object ||
+                !item.TryGetProperty("fields", out var originalFields))
+                return item;
+
+            var result = new Dictionary<string, JsonElement>();
+            foreach (var property in item.EnumerateObject())
+                result[property.Name] = property.Value.Clone();
+
+            var values = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in originalFields.EnumerateObject())
+                values[property.Name] = property.Value.Clone();
+            foreach (var property in extraFields.EnumerateObject())
+                values[property.Name] = property.Value.Clone();
+
+            result["fields"] = JsonSerializer.SerializeToElement(values);
+            return JsonSerializer.SerializeToElement(result);
+        }
+        catch (HttpRequestException ex) when (
+            ex.StatusCode == HttpStatusCode.BadRequest ||
+            ex.StatusCode == HttpStatusCode.Forbidden ||
+            ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            // Older tenants may not support expanding these lookup columns.
+            // Fall back to the regular item fields and site user directory.
+            return item;
+        }
+    }
     // Number columns from SharePoint may be serialized by Graph as 39,
     // 39.0, "39", or "39.000000". int.TryParse incorrectly rejects
     // decimal-formatted whole numbers, hiding otherwise valid phases.
