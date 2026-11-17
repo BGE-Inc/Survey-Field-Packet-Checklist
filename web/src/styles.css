@@ -1006,3 +1006,16 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
 @media(prefers-reduced-motion:reduce){
   .packet-detail .detail-phase-chevron{transition:none}
 }
+
+/* Saved checklist notices include approval dispatch status; separate from errors. */
+.approval-notice{
+  margin:0 0 12px;
+  padding:9px 12px;
+  border:1px solid #d9d1dd;
+  border-left:3px solid #742774;
+  border-radius:5px;
+  background:#faf8fb;
+  color:#46364b;
+  font-size:13px;
+  line-height:1.5;
+}
