@@ -477,6 +477,7 @@ export default function App() {
   const newlyCreatedChecklistId = useRef<number | null>(null);
   const newlyCreatedPayload = useRef<string | null>(null);
   const [error, setError] = useState('');
+  const [approvalNotice, setApprovalNotice] = useState('');
 
   const accessToken = async () => {
     if (!account) throw new Error('Sign in with Microsoft to load DEV checklists.');
@@ -670,6 +671,7 @@ export default function App() {
       phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, tasks: p.tasks.filter(t => t.id !== taskId) } : p)
     } : null);
   const edit = (packet: Packet) => {
+    setApprovalNotice('');
     setCollapsedPhaseIds([]);
     newlyCreatedChecklistId.current = null;
     newlyCreatedPayload.current = null;
@@ -846,6 +848,41 @@ export default function App() {
           completed++;
         }
       }
+      // Handoff intentionally happens after every upload and delete has
+      // returned successfully; SQL saves alone never start the approval flow.
+      let handoffNotice = '';
+      if (!draft.id || completingInitialUpload) {
+        setSaveProgress('Submitting saved checklist for approval…');
+        try {
+          const response = await fetch('/api/packets/' + savedChecklistId + '/submit', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + token }
+          });
+          const outcome = await response.json().catch(() => null) as {
+            configured?: boolean; accepted?: boolean; message?: string;
+            error?: string; detail?: string;
+          } | null;
+          if (!response.ok) {
+            handoffNotice = 'Checklist #' + savedChecklistId +
+              ' and all attachments were saved, but the approval handoff needs attention. ' +
+              (outcome?.detail || outcome?.error || 'HTTP ' + response.status) +
+              ' Do not resubmit until an administrator checks Power Automate run history.';
+          } else if (!outcome?.accepted) {
+            handoffNotice = 'Checklist #' + savedChecklistId +
+              ' and all attachments were saved. Power Automate approval is not configured yet.';
+          } else {
+            handoffNotice = 'Checklist #' + savedChecklistId +
+              ' and all attachments were saved. The approval request was sent to Power Automate.';
+          }
+        } catch {
+          handoffNotice = 'Checklist #' + savedChecklistId +
+            ' and all attachments were saved, but the approval handoff could not be confirmed. ' +
+            'Ask an administrator to inspect Power Automate before retrying.';
+        }
+      } else {
+        handoffNotice = 'Checklist #' + savedChecklistId +
+          ' was updated. Approval resubmission will be configured separately.';
+      }
       setAttachmentsRevision(value => value + 1);
       setStagedAttachments({});
       setQueuedFileDeletes({});
@@ -855,6 +892,7 @@ export default function App() {
       setSelected(null);
       setSaveProgress('');
       await refresh();
+      setApprovalNotice(handoffNotice);
     } catch (e) {
       if (checklistSaved) setAttachmentsRevision(value => value + 1);
       const message = e instanceof Error ? e.message : 'Unknown save error.';
@@ -884,6 +922,7 @@ export default function App() {
     <main className={account && draft ? 'page page-editor' : account && !selected ? 'page page-home' : 'page'}>
       {!account ? <section className="panel"><h1>Survey Field Packet Checklist</h1><p>Sign in to view survey checklists from Azure SQL.</p><button onClick={() => void instance.loginRedirect({ scopes })}>Sign in with Microsoft</button></section> : <>
         {error && <p role="alert" style={{ color: '#b42318' }}>{error}</p>}
+        {approvalNotice && !draft && <p role="status" className="approval-notice">{approvalNotice}</p>}
         {loading && <p role="status">Loading survey data…</p>}
 
         {draft ? <>
