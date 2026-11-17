@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { scopes } from './auth';
-import { mapPacket, mapPhases, type GraphItem } from './sharepoint';
+import { mapPacket, mapPhases, type GraphItem, type SiteUser } from './sharepoint';
 import type { Packet, Phase, Person, SurveyTask } from './types';
 
 function checklistStatusTone(status: string) {
@@ -485,17 +485,17 @@ export default function App() {
       throw e;
     }
   };
-  const fetchData = async (path: string): Promise<{ items?: GraphItem[] }> => {
+  const fetchData = async (path: string): Promise<{ items?: GraphItem[]; users?: SiteUser[] }> => {
     const token = await accessToken();
     const response = await fetch(path, { headers: { Authorization: 'Bearer ' + token } });
     if (!response.ok) throw new Error('Unable to load DEV SharePoint data (HTTP ' + response.status + '). Check that the API is running and has access to the DEV site.');
-    return response.json() as Promise<{ items?: GraphItem[] }>;
+    return response.json() as Promise<{ items?: GraphItem[]; users?: SiteUser[] }>;
   };
   const refresh = async () => {
     setLoading(true); setError('');
     try {
       const data = await fetchData('/api/packets');
-      setPackets((data.items ?? []).map(mapPacket));
+      setPackets((data.items ?? []).map(item => mapPacket(item, data.users ?? [])));
     } catch (e) { setError(e instanceof Error ? e.message : 'Failed to load checklists.'); }
     finally { setLoading(false); }
   };
@@ -522,7 +522,7 @@ export default function App() {
       if (!packetResponse.ok || !phaseResponse.ok)
         throw new Error('Unable to load this checklist or its phases (HTTP ' +
           (packetResponse.ok ? phaseResponse.status : packetResponse.status) + ').');
-      const currentItem = await packetResponse.json() as GraphItem;
+      const detail = await packetResponse.json() as { item: GraphItem; users?: SiteUser[] };
       const phaseData = await phaseResponse.json() as {
         items?: GraphItem[];
         diagnostics?: {
@@ -532,7 +532,7 @@ export default function App() {
       };
       if (requestId !== openRequest.current) return;
       const fullPacket: Packet = {
-        ...mapPacket(currentItem),
+        ...mapPacket(detail.item, detail.users ?? []),
         phases: mapPhases(phaseData.items ?? [])
       };
       setSelected(fullPacket);
