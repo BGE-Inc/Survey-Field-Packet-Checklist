@@ -102,6 +102,7 @@ const createdByName = (item: GraphItem, fields: Record<string, unknown>, users: 
 
   const graphName = item.createdBy?.user?.displayName || item.createdBy?.application?.displayName;
   if (graphName?.trim()) return graphName.trim();
+  if (item.createdBy?.application) return 'SharePoint App';
 
   // The legacy application principal isn't an employee. Don't display its ID
   // as if it were a person's name.
