@@ -454,6 +454,10 @@ export default function App() {
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
   const [loading, setLoading] = useState(false);
   const [detailLoaded, setDetailLoaded] = useState(false);
+  const [phaseLookupDiagnostics, setPhaseLookupDiagnostics] = useState<{
+    lookupVersion?: string; scanned?: number; matched?: number;
+    linkedChecklistIds?: number[]; unmappedPhaseItemIds?: string[];
+  } | null>(null);
   const openRequest = useRef(0);
   const newlyCreatedChecklistId = useRef<number | null>(null);
   const newlyCreatedPayload = useRef<string | null>(null);
@@ -488,6 +492,7 @@ export default function App() {
   const open = async (packet: Packet) => {
     const requestId = ++openRequest.current;
     setDetailLoaded(false);
+    setPhaseLookupDiagnostics(null);
     setSelected(packet);
     setLoading(true);
     setError('');
@@ -507,13 +512,20 @@ export default function App() {
         throw new Error('Unable to load this checklist or its phases (HTTP ' +
           (packetResponse.ok ? phaseResponse.status : packetResponse.status) + ').');
       const currentItem = await packetResponse.json() as GraphItem;
-      const phaseData = await phaseResponse.json() as { items?: GraphItem[] };
+      const phaseData = await phaseResponse.json() as {
+        items?: GraphItem[];
+        diagnostics?: {
+          lookupVersion?: string; scanned?: number; matched?: number;
+          linkedChecklistIds?: number[]; unmappedPhaseItemIds?: string[];
+        };
+      };
       if (requestId !== openRequest.current) return;
       const fullPacket: Packet = {
         ...mapPacket(currentItem),
         phases: mapPhases(phaseData.items ?? [])
       };
       setSelected(fullPacket);
+      setPhaseLookupDiagnostics(phaseData.diagnostics ?? null);
       setDetailLoaded(true);
       if (fullPacket.status.trim().toLowerCase() === 'pending changes') {
         // Pending Changes goes directly to the form. All other statuses are
@@ -936,8 +948,20 @@ export default function App() {
             <section className="panel phase-panel">
               <h2>Phases ({detailLoaded ? selected.phases.length : '…'})</h2>
               {!detailLoaded && <p className="muted">Loading saved phases from SharePoint…</p>}
-              {detailLoaded && selected.phases.length === 0 &&
-                <p className="muted">No phases are associated with this checklist.</p>}
+              {detailLoaded && selected.phases.length === 0 && <>
+                <p className="muted">No phases were returned for this checklist.</p>
+                {import.meta.env.DEV && <p className="phase-lookup-diagnostics" role="status">
+                  {phaseLookupDiagnostics
+                    ? 'DEV lookup: ' + (phaseLookupDiagnostics.lookupVersion ?? 'unknown version') +
+                      ' · Scanned ' + (phaseLookupDiagnostics.scanned ?? '?') + ' phase rows' +
+                      ' · Linked checklist IDs: ' +
+                      (phaseLookupDiagnostics.linkedChecklistIds?.join(', ') || 'none') +
+                      (phaseLookupDiagnostics.unmappedPhaseItemIds?.length
+                        ? ' · Unmapped phase rows: ' + phaseLookupDiagnostics.unmappedPhaseItemIds.join(', ')
+                        : '')
+                    : 'DEV lookup: backend did not return diagnostics. Verify the latest API is running on port 5000.'}
+                </p>}
+              </>
               {detailLoaded && selected.phases.map(phase => <div className="phase phase-card" key={phase.phaseId}>
                 <div className="phase-readonly-heading">
                   <strong>Phase {phase.phaseId}: {phase.phase || 'Unnamed phase'}</strong>
