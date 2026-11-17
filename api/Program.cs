@@ -52,7 +52,7 @@ routes.MapGet("/packets", async (GraphLists graph, CancellationToken ct) =>
 });
 routes.MapGet("/packets/{id:int}", async (int id, GraphLists graph, CancellationToken ct) =>
 {
-    try { return Results.Json(await graph.ReadPacket(id, ct)); }
+    try { return Results.Json(new { item = await graph.ReadPacket(id, ct), users = await graph.ReadSiteUsers(ct) }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (HttpRequestException) { return Results.Problem("SharePoint request failed.", statusCode: 502); }
 });
@@ -239,7 +239,7 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
             if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Unexpected Graph pagination URL.");
         }
-        return new { items, count = items.Count, readOnly = true };
+        return new { items, count = items.Count, readOnly = true, users = await ReadSiteUsers(ct) };
     }
 
     public async Task<JsonElement> ReadPacket(int id, CancellationToken ct) =>
@@ -484,7 +484,9 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
     }
 
     // UKG employees are searched in SQL; site-local SharePoint person IDs are resolved at save time.
-    private async Task<Dictionary<string, int>> SiteUserIds(CancellationToken ct)
+    private sealed record SitePerson(int Id, string DisplayName, string Email);
+
+    private async Task<List<SitePerson>> SiteUserDirectory(CancellationToken ct)
     {
         var (siteId, _, _) = await ResolveLists(ct);
         var escapedSiteId = Uri.EscapeDataString(siteId);
@@ -534,33 +536,65 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
                 "Could not discover the DEV SharePoint User Information List using Microsoft Graph. " +
                 "Its GUID can be configured as SharePoint:UserInformationListId if Graph cannot enumerate system lists.");
 
-        var users = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var users = new Dictionary<int, SitePerson>();
         string? itemsNext = $"sites/{escapedSiteId}/lists/{Uri.EscapeDataString(userListId)}/items?$expand=fields&$top=200";
         while (itemsNext is not null)
         {
             var page = await Get(itemsNext, ct);
             foreach (var item in page.GetProperty("value").EnumerateArray())
             {
-                if (!item.TryGetProperty("fields", out var fields)) continue;
+                if (!item.TryGetProperty("fields", out var fields) || fields.ValueKind != JsonValueKind.Object) continue;
                 if (!int.TryParse(item.GetProperty("id").ToString(), out var lookupId)) continue;
 
-                // SharePoint's internal user list typically uses EMail. Some sites
-                // also return Email or login claims in the Name / UserName fields.
+                var email = "";
                 foreach (var fieldName in new[] { "EMail", "Email", "UserName", "Name" })
                 {
                     if (!fields.TryGetProperty(fieldName, out var value)) continue;
-                    var email = value.ToString().Trim();
-                    var membership = "i:0#.f|membership|";
-                    if (email.StartsWith(membership, StringComparison.OrdinalIgnoreCase))
-                        email = email[membership.Length..];
-                    if (!string.IsNullOrWhiteSpace(email) && email.Contains('@'))
-                        users[email] = lookupId;
+                    var candidate = value.ToString().Trim();
+                    const string prefix = "i:0#.f|membership|";
+                    if (candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                        candidate = candidate[prefix.Length..];
+                    if (candidate.Contains('@')) { email = candidate; break; }
                 }
+
+                var name = "";
+                foreach (var fieldName in new[] { "Title", "FullName", "DisplayName" })
+                {
+                    if (!fields.TryGetProperty(fieldName, out var value)) continue;
+                    var candidate = value.ToString().Trim();
+                    if (!string.IsNullOrWhiteSpace(candidate)) { name = candidate; break; }
+                }
+                if (string.IsNullOrWhiteSpace(name))
+                    name = !string.IsNullOrWhiteSpace(email) ? email : $"SharePoint user #{lookupId}";
+
+                users[lookupId] = new SitePerson(lookupId, name, email);
             }
             itemsNext = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
             if (itemsNext is not null && !itemsNext.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Unexpected Microsoft Graph pagination URL.");
         }
+        return users.Values.ToList();
+    }
+
+    public async Task<object> ReadSiteUsers(CancellationToken ct)
+    {
+        try { return await SiteUserDirectory(ct); }
+        catch (HttpRequestException ex) when (
+            ex.StatusCode == HttpStatusCode.Forbidden ||
+            ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            // Never block checklist reads just because the user directory cannot
+            // be retrieved. The UI can still display Graph-provided identities.
+            return Array.Empty<SitePerson>();
+        }
+    }
+
+    private async Task<Dictionary<string, int>> SiteUserIds(CancellationToken ct)
+    {
+        var users = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var person in await SiteUserDirectory(ct))
+            if (!string.IsNullOrWhiteSpace(person.Email))
+                users[person.Email] = person.Id;
         return users;
     }
 
@@ -685,6 +719,24 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
         if (id is null)
         {
             fields["Status"] = "Pending Approval";
+            // 'User' is our SharePoint Person column representing the requester.
+            // Record the authenticated web-app user for new checklists where that
+            // account already exists in the DEV site's user directory. This does
+            // not attempt to spoof SharePoint's system-maintained Created By.
+            var principal = httpContextAccessor.HttpContext?.User;
+            var userEmail = new[] {
+                principal?.FindFirst("preferred_username")?.Value,
+                principal?.FindFirst("upn")?.Value,
+                principal?.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value,
+                principal?.FindFirst("unique_name")?.Value
+            }.FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate) && candidate.Contains('@'));
+            if (!string.IsNullOrWhiteSpace(userEmail))
+            {
+                if (siteUsers.Count == 0)
+                    siteUsers = await SiteUserIds(ct);
+                if (siteUsers.TryGetValue(userEmail, out var requesterId))
+                    fields["UserLookupId"] = requesterId;
+            }
             parent = await SendJson(HttpMethod.Post, parentPath, new { fields }, ct);
             id = int.Parse(parent.GetProperty("id").GetString()!);
         }
