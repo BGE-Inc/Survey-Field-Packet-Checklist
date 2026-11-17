@@ -2,7 +2,6 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { scopes } from './auth';
-import { mapPacket, mapPhases, type GraphItem, type SiteUser } from './sharepoint';
 import type { Packet, Phase, Person, SurveyTask } from './types';
 
 function checklistStatusTone(status: string) {
@@ -59,6 +58,7 @@ function PeoplePicker({ label, multiple = false, value, onChange, token }: { lab
     return () => { clearTimeout(timer); controller.abort(); };
   }, [open, query]);
   const matches = results.filter(person => !value.some(existing =>
+    (existing.number && person.number && existing.number === person.number) ||
     (existing.email && person.email && existing.email.toLowerCase() === person.email.toLowerCase()) ||
     (existing.id > 0 && existing.id === person.id)));
   const choose = (person: Person) => {
@@ -77,7 +77,7 @@ function PeoplePicker({ label, multiple = false, value, onChange, token }: { lab
     <label>{label}</label>
     <div className="picker-control" onClick={() => { input.current?.focus(); setOpen(true); }}>
       {value.map((person, index) =>
-        <span className="picker-chip" key={person.email || String(person.id) + '-' + index}>
+        <span className="picker-chip" key={person.number || person.email || String(person.id) + '-' + index}>
           <span>{person.displayName}</span>
           <button className="picker-chip-remove" type="button" aria-label={'Remove ' + person.displayName}
             onClick={event => { event.stopPropagation(); remove(person); }}>×</button>
@@ -97,7 +97,7 @@ function PeoplePicker({ label, multiple = false, value, onChange, token }: { lab
         : query.trim().length < 2 ? <div className="picker-info">Type at least 2 characters to find employees.</div>
         : matches.length ? matches.map((person, index) =>
           <div role="option" id={listId + '-' + index} aria-selected={false}
-            key={person.email} className={'picker-option' + (active === index ? ' active' : '')}
+            key={person.number || person.email} className={'picker-option'} + (active === index ? ' active' : '')}
             onMouseDown={event => event.preventDefault()} onClick={() => choose(person)}>
             <strong>{person.displayName}</strong><span>{person.email}</span>
           </div>)
@@ -220,7 +220,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
         onChange={event => stageFiles(event.target.files)}/>
       <span>+ Attach files (up to 25 MB each)</span>
     </label>
-    <span className="phase-attachment-hint">Files will be saved to this phase's SharePoint list item when you save the checklist.</span>
+    <span className="phase-attachment-hint">Files will be uploaded to the SharePoint document library when you save the checklist.</span>
     {error && <p className="phase-file-error" role="alert">{error}</p>}
   </div>;
 }
@@ -440,7 +440,6 @@ export default function App() {
   const { instance, accounts } = useMsal();
   const account = accounts[0];
   const [packets, setPackets] = useState<Packet[]>([]);
-  const siteUsersRef = useRef<SiteUser[]>([]);
   const [selected, setSelected] = useState<Packet | null>(null);
   const [draft, setDraft] = useState<Packet | null>(null);
   const [saving, setSaving] = useState(false);
@@ -486,18 +485,17 @@ export default function App() {
       throw e;
     }
   };
-  const fetchData = async (path: string): Promise<{ items?: GraphItem[]; users?: SiteUser[] }> => {
+  const fetchData = async (path: string): Promise<{ items?: Packet[] }> => {
     const token = await accessToken();
     const response = await fetch(path, { headers: { Authorization: 'Bearer ' + token } });
     if (!response.ok) throw new Error('Unable to load DEV SharePoint data (HTTP ' + response.status + '). Check that the API is running and has access to the DEV site.');
-    return response.json() as Promise<{ items?: GraphItem[]; users?: SiteUser[] }>;
+    return response.json() as Promise<{ items?: Packet[] }>;
   };
   const refresh = async () => {
     setLoading(true); setError('');
     try {
       const data = await fetchData('/api/packets');
-      siteUsersRef.current = Array.isArray(data.users) ? data.users : [];
-      setPackets((data.items ?? []).map(item => mapPacket(item, siteUsersRef.current)));
+      setPackets(data.items ?? []);
     } catch (e) { setError(e instanceof Error ? e.message : 'Failed to load checklists.'); }
     finally { setLoading(false); }
   };
@@ -524,32 +522,18 @@ export default function App() {
       if (!packetResponse.ok || !phaseResponse.ok)
         throw new Error('Unable to load this checklist or its phases (HTTP ' +
           (packetResponse.ok ? phaseResponse.status : packetResponse.status) + ').');
-      // Support both API response versions during development:
-      // legacy GET /packets/{id} returned a bare Graph item, while newer
-      // versions wrap it as { item, users }. A stale API must not break phases.
-      const detailResponse = await packetResponse.json() as
-        GraphItem | { item?: GraphItem; users?: SiteUser[] };
-      const phaseData = await phaseResponse.json() as {
-        items?: GraphItem[];
-        diagnostics?: {
-          lookupVersion?: string; scanned?: number; matched?: number;
-          linkedChecklistIds?: number[]; unmappedPhaseItemIds?: string[];
-        };
-      };
+      // The SQL API returns the saved checklist and its phases as native records.
+      // Phase attachments are resolved separately using the SQL phase row ID.
+      const detail = await packetResponse.json() as { item?: Packet };
+      const phaseData = await phaseResponse.json() as { items?: Phase[] };
       if (requestId !== openRequest.current) return;
-      const wrapped = 'item' in detailResponse && detailResponse.item
-        ? detailResponse as { item: GraphItem; users?: SiteUser[] } : null;
-      const item = wrapped?.item ?? detailResponse as GraphItem;
-      const users = wrapped?.users?.length ? wrapped.users : siteUsersRef.current;
-      const refreshed = item && typeof item.id === 'string' && item.fields
-        ? mapPacket(item, users)
-        : packet;
+      if (!detail.item) throw new Error('The checklist API returned an empty record.');
       const fullPacket: Packet = {
-        ...refreshed,
-        phases: mapPhases(phaseData.items ?? [])
+        ...detail.item,
+        phases: phaseData.items ?? []
       };
       setSelected(fullPacket);
-      setPhaseLookupDiagnostics(phaseData.diagnostics ?? null);
+      setPhaseLookupDiagnostics(null);
       setDetailLoaded(true);
       if (fullPacket.status.trim().toLowerCase() === 'pending changes') {
         // Pending Changes goes directly to the form. All other statuses are
@@ -741,10 +725,10 @@ export default function App() {
         if (!response.ok) {
           const details = await response.json().catch(() => null) as { error?: string; detail?: string } | null;
           throw new Error(details?.error || details?.detail ||
-            'Unable to save the checklist to SharePoint (HTTP ' + response.status + ').');
+            'Unable to save the checklist to SQL (HTTP ' + response.status + ').');
         }
         const result = await response.json() as { id?: number; saved?: boolean };
-        if (!result.id || !result.saved) throw new Error('SharePoint did not confirm the saved checklist ID.');
+        if (!result.id || !result.saved) throw new Error('SQL did not confirm the saved checklist ID.');
         savedChecklistId = result.id;
         checklistSaved = true;
         if (!draft.id) {
