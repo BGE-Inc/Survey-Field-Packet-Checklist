@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { scopes } from './auth';
@@ -169,6 +169,75 @@ function PhaseAttachments({ packetId, phaseId, enabled, token }: {
       </label>
       {error && <p className="muted" role="alert">{error}</p>}
     </>}
+  </div>;
+}
+
+function CatalogCombo({ label, value, options, onChange, disabled = false }: {
+  label: string; value: string; options: string[]; onChange: (value: string) => void; disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [active, setActive] = useState(0);
+  const root = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const id = useId();
+  const filtered = options.filter(option => option.toLowerCase().includes(search.trim().toLowerCase()));
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
+  }, [open]);
+  useEffect(() => { setActive(0); }, [search, options]);
+  const choose = (option: string) => { onChange(option); setSearch(''); setOpen(false); };
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Escape') { setOpen(false); return; }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault(); setOpen(true); setActive(index => Math.min(index + 1, filtered.length - 1));
+    }
+    if (event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); setActive(index => Math.max(0, index - 1)); }
+    if (event.key === 'Enter' && open && filtered[active]) { event.preventDefault(); choose(filtered[active]); }
+    if (event.key === 'Backspace' && !search && value) onChange('');
+  };
+  return <div className="field catalog-combo" ref={root}>
+    <label className="phase-mobile-label" htmlFor={id}>{label}</label>
+    <div className={'picker-control catalog-control' + (disabled ? ' catalog-disabled' : '')}
+      onClick={() => { if (!disabled) { input.current?.focus(); setOpen(true); } }}>
+      {value && <span className="picker-chip catalog-chip" title={value}>
+        <span>{value}</span>
+        <button type="button" className="picker-chip-remove" aria-label={'Clear ' + label}
+          disabled={disabled} onClick={event => {
+            event.stopPropagation(); onChange(''); setSearch(''); input.current?.focus(); setOpen(true);
+          }}>×</button>
+      </span>}
+      <input id={id} ref={input} type="text" role="combobox" aria-label={label}
+        aria-expanded={open && !disabled} aria-controls={id + '-options'}
+        aria-activedescendant={open && filtered[active] ? id + '-option-' + active : undefined}
+        aria-autocomplete="list" autoComplete="off" disabled={disabled}
+        placeholder={value ? 'Search another' : 'Select ' + label}
+        value={search} onFocus={() => setOpen(true)}
+        onChange={event => { setSearch(event.target.value); setOpen(true); }}
+        onKeyDown={onKeyDown}/>
+      <button type="button" className="picker-chevron" aria-label={'Open ' + label + ' options'}
+        aria-expanded={open && !disabled} disabled={disabled}
+        onClick={event => {
+          event.stopPropagation();
+          if (open) setOpen(false);
+          else { setOpen(true); input.current?.focus(); }
+        }}>▾</button>
+    </div>
+    {open && !disabled && <div className="picker-options catalog-options" id={id + '-options'} role="listbox">
+      {filtered.length ? filtered.map((option, index) =>
+        <div key={option} id={id + '-option-' + index} role="option" title={option}
+          aria-selected={value === option}
+          className={'picker-option catalog-option' + (active === index ? ' active' : '')}
+          onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>
+          {option}
+        </div>)
+        : <div className="picker-info">No matching options</div>}
+    </div>}
   </div>;
 }
 type ProjectOption = { projectNumber: string; projectName: string };
@@ -416,7 +485,7 @@ export default function App() {
         {loading && <p role="status">Loading SharePoint data…</p>}
 
         {draft ? <>
-          <div className="toolbar"><button onClick={() => setDraft(null)}>← Cancel</button><h1>{draft.id ? 'Edit Checklist #' + draft.id : 'New Field Packet Checklist'}</h1></div>
+          <div className="toolbar editor-heading"><button type="button" onClick={() => setDraft(null)}>← Cancel</button><h1>{draft.id ? 'Edit Checklist #' + draft.id : 'New Field Packet Checklist'}</h1></div>
           <div className="form">
             <section className="panel"><h2>General Information</h2>
               <label className="field">Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
@@ -469,25 +538,20 @@ export default function App() {
                 {p.tasks.length === 0
                   ? <p className="phase-empty">No survey types have been added</p>
                   : p.tasks.map(task => <div className="phase-task-row" key={task.id}>
-                    <label className="field phase-task-input"><span className="phase-mobile-label">Type *</span>
-                      <select aria-label="Survey Type" value={task.type}
-                        onChange={e => updateSurveyTask(p.phaseId, task.id, { type: e.target.value, subType: '' })}>
-                        <option value="">Select Type</option>
-                        {task.type && !taskOptions.types.includes(task.type) &&
-                          <option value={task.type}>{task.type} (saved)</option>}
-                        {taskOptions.types.map(type => <option key={type} value={type}>{type}</option>)}
-                      </select>
-                    </label>
-                    <label className="field phase-task-input"><span className="phase-mobile-label">Sub Type</span>
-                      <select aria-label="Survey Sub Type" value={task.subType} disabled={!task.type}
-                        onChange={e => updateSurveyTask(p.phaseId, task.id, { subType: e.target.value })}>
-                        <option value="">Select Sub Type</option>
-                        {task.subType && !(taskOptions.subtypes[task.type] ?? []).includes(task.subType) &&
-                          <option value={task.subType}>{task.subType} (saved)</option>}
-                        {(taskOptions.subtypes[task.type] ?? []).map(subtype =>
-                          <option key={subtype} value={subtype}>{subtype}</option>)}
-                      </select>
-                    </label>
+                    <div className="phase-task-input">
+                      <CatalogCombo label="Type" value={task.type}
+                        options={task.type && !taskOptions.types.includes(task.type)
+                          ? [task.type, ...taskOptions.types] : taskOptions.types}
+                        onChange={type => updateSurveyTask(p.phaseId, task.id, { type, subType: '' })}/>
+                    </div>
+                    <div className="phase-task-input">
+                      <CatalogCombo label="Sub Type" value={task.subType}
+                        options={task.subType && !(taskOptions.subtypes[task.type] ?? []).includes(task.subType)
+                          ? [task.subType, ...(taskOptions.subtypes[task.type] ?? [])]
+                          : (taskOptions.subtypes[task.type] ?? [])}
+                        disabled={!task.type}
+                        onChange={subType => updateSurveyTask(p.phaseId, task.id, { subType })}/>
+                    </div>
                     <label className="field phase-task-input"><span className="phase-mobile-label">Notes</span>
                       <input placeholder="Enter notes" value={task.notes} onChange={e => updateSurveyTask(p.phaseId, task.id, { notes: e.target.value })}/>
                     </label>
@@ -498,8 +562,15 @@ export default function App() {
                   enabled={draft.id > 0 && Boolean(selected?.phases.some(previous => previous.phaseId === p.phaseId))}
                   token={accessToken}/>
               </div>)}
-              <button disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save to SharePoint'}</button>
             </section>
+            <footer className="checklist-form-footer">
+              <div className="checklist-form-footer-copy">
+                <strong>{draft.id ? 'Save changes' : 'Save new checklist'}</strong>
+                <span>Save the checklist, phases, and survey tasks together. Attachments are uploaded after the first save.</span>
+              </div>
+              <button type="button" className="checklist-save-button" disabled={saving}
+                onClick={() => void save()}>{saving ? 'Saving…' : 'Save Checklist'}</button>
+            </footer>
           </div>
         </> : !selected ? <>
           <div className="toolbar"><div><h1>Field Packet Checklists</h1><p>{filtered.length} of {packets.length} checklists</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button onClick={() => void refresh()} disabled={loading}>Refresh</button></div></div>
