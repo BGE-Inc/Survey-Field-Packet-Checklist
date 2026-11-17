@@ -244,48 +244,133 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
 
     public async Task<JsonElement> ReadPacket(int id, CancellationToken ct) =>
         await Get($"{await ListPath(ct)}/{id}?$expand=fields", ct);
+    // Number columns from SharePoint may be serialized by Graph as 39,
+    // 39.0, "39", or "39.000000". int.TryParse incorrectly rejects
+    // decimal-formatted whole numbers, hiding otherwise valid phases.
+    private static int? SharePointWholeNumber(JsonElement value)
+    {
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.Number:
+                if (value.TryGetInt32(out var integer)) return integer;
+                if (value.TryGetDecimal(out var decimalNumber) &&
+                    decimalNumber == decimal.Truncate(decimalNumber) &&
+                    decimalNumber is >= int.MinValue and <= int.MaxValue)
+                    return (int)decimalNumber;
+                break;
+            case JsonValueKind.String:
+                var raw = value.GetString()?.Trim();
+                if (int.TryParse(raw, System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture, out var stringInteger))
+                    return stringInteger;
+                if (decimal.TryParse(raw, System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out var stringDecimal) &&
+                    stringDecimal == decimal.Truncate(stringDecimal) &&
+                    stringDecimal is >= int.MinValue and <= int.MaxValue)
+                    return (int)stringDecimal;
+                break;
+            case JsonValueKind.Object:
+                foreach (var field in value.EnumerateObject())
+                    if (field.Name.Equals("LookupId", StringComparison.OrdinalIgnoreCase) ||
+                        field.Name.Equals("Id", StringComparison.OrdinalIgnoreCase))
+                        return SharePointWholeNumber(field.Value);
+                break;
+        }
+        return null;
+    }
+
+    private static int? SharePointFieldNumber(JsonElement fields, params string[] names)
+    {
+        if (fields.ValueKind != JsonValueKind.Object) return null;
+        foreach (var field in fields.EnumerateObject())
+            if (names.Any(name => field.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+                return SharePointWholeNumber(field.Value);
+        return null;
+    }
+
     public async Task<object> ReadPhases(int parentId, CancellationToken ct)
     {
         if (parentId <= 0)
-            throw new InvalidOperationException("A positive packet ID is required.");
+            throw new ArgumentException("A positive checklist ID is required.");
 
         var (siteId, _, phasesListId) = await ResolveLists(ct);
+        var listPath = $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(phasesListId)}/items";
         var items = new List<JsonElement>();
-        string? next = $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(phasesListId)}/items?$expand=fields&$top=100";
-        // Match locally until the SharePoint internal ParentID column name/type is verified.
-        // Avoid an unindexed Graph filter or assuming the field is a lookup.
+        var scanned = 0;
+        var missingParentFields = 0;
+        var unrecognizedParentFields = 0;
+        var knownParents = new HashSet<int>();
+        string? next = $"{listPath}?$expand=fields&$top=100";
+
+        // The list is shared by every checklist, so match its numeric ParentID
+        // locally. Do not confuse PhaseID (phase number) with the list item ID.
         while (next is not null)
         {
             var page = await Get(next, ct);
             foreach (var item in page.GetProperty("value").EnumerateArray())
             {
-                if (!item.TryGetProperty("fields", out var fields)) continue;
-                // SharePoint parent IDs are normally scalar Number fields.
-                // Tolerate alternate casing and a LookupId representation for
-                // migrated lists rather than silently hiding valid phases.
-                var parentField = fields.EnumerateObject().FirstOrDefault(field =>
-                    string.Equals(field.Name, "ParentID", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(field.Name, "ParentIDLookupId", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(field.Name, "ParentId", StringComparison.OrdinalIgnoreCase));
-                if (parentField.Name is null) continue;
-                var rawParent = parentField.Value;
-                var value = rawParent.ValueKind switch
+                scanned++;
+                if (!item.TryGetProperty("fields", out var fields))
                 {
-                    JsonValueKind.Number or JsonValueKind.String => rawParent.ToString(),
-                    JsonValueKind.Object when rawParent.TryGetProperty("LookupId", out var lookup)
-                        => lookup.ToString(),
-                    _ => null
-                };
-                if (int.TryParse(value, out var linkedId) && linkedId == parentId)
+                    missingParentFields++;
+                    continue;
+                }
+
+                var parent = SharePointFieldNumber(fields,
+                    "ParentID", "ParentId", "ParentIDLookupId", "Parent_x0020_ID");
+
+                // Some Graph list responses omit custom fields on collection
+                // expansion. In that case, request this item's fields directly.
+                if (parent is null)
+                {
+                    var itemId = item.GetProperty("id").GetString();
+                    if (!string.IsNullOrWhiteSpace(itemId))
+                    {
+                        var individualFields = await Get(
+                            $"{listPath}/{Uri.EscapeDataString(itemId)}/fields", ct);
+                        fields = individualFields;
+                        parent = SharePointFieldNumber(fields,
+                            "ParentID", "ParentId", "ParentIDLookupId", "Parent_x0020_ID");
+                        if (parent == parentId)
+                        {
+                            // Keep the API response shape used by mapPhases:
+                            // each list item has an id plus expanded fields.
+                            using var composed = JsonDocument.Parse(JsonSerializer.Serialize(new {
+                                id = itemId, fields
+                            }));
+                            items.Add(composed.RootElement.Clone());
+                            continue;
+                        }
+                    }
+                }
+
+                if (parent is null)
+                {
+                    unrecognizedParentFields++;
+                    continue;
+                }
+                knownParents.Add(parent.Value);
+                if (parent.Value == parentId)
                     items.Add(item.Clone());
             }
             next = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
-            if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Unexpected Graph pagination URL.");
+            if (next is not null && !next.StartsWith(
+                    "https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected Microsoft Graph pagination URL.");
         }
-        return new { items, count = items.Count, parentId, readOnly = true };
-    }
 
+        // A non-empty list with no readable ParentID is not an empty checklist:
+        // surface the missing mapping instead of silently returning zero rows.
+        if (scanned > 0 && items.Count == 0 && unrecognizedParentFields == scanned)
+            throw new InvalidOperationException(
+                "SharePoint returned phase records but no readable ParentID field. " +
+                "Check the Phases list's ParentID internal column name.");
+
+        return new {
+            items, count = items.Count, parentId, readOnly = true,
+            diagnostics = new { scanned, missingParentFields, unrecognizedParentFields }
+        };
+    }
 
     public async Task<object> ReadSurveyTaskOptions(CancellationToken ct)
     {
@@ -356,8 +441,7 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
         foreach (var item in result.GetProperty("items").EnumerateArray())
         {
             if (!item.TryGetProperty("fields", out var fields) ||
-                !fields.TryGetProperty("PhaseID", out var phaseNumber) ||
-                !int.TryParse(phaseNumber.ToString(), out var n) || n != phaseId) continue;
+                SharePointFieldNumber(fields, "PhaseID", "PhaseId") != phaseId) continue;
             if (int.TryParse(item.GetProperty("id").ToString(), out var itemId)) return itemId;
         }
         return null;
@@ -578,7 +662,8 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
         var existing = await ReadPhases(id.Value, ct);
         // Existing items are fetched before changing any phases.
         var existingItems = ((IEnumerable<JsonElement>)existing.GetType().GetProperty("items")!.GetValue(existing)!)
-            .ToDictionary(x => int.TryParse(x.GetProperty("fields").GetProperty("PhaseID").ToString(), out var number) ? number : -int.Parse(x.GetProperty("id").GetString()!));
+            .ToDictionary(x => SharePointFieldNumber(x.GetProperty("fields"), "PhaseID", "PhaseId")
+                ?? -int.Parse(x.GetProperty("id").GetString()!));
         foreach (var phase in input.Phases)
         {
             var phaseFields = new Dictionary<string, object?>
