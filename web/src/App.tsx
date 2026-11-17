@@ -300,8 +300,8 @@ export default function App() {
               <fieldset className="project-mode">
                 <legend>Project *</legend>
                 <div className="project-mode-options">
-                  <label><input type="radio" name="projectMode" checked={projectMode === 'existing'} onChange={() => { setProjectMode('existing'); setProjectModeTouched(true); }} /> Existing Project</label>
-                  <label><input type="radio" name="projectMode" checked={projectMode === 'new'} onChange={() => { setProjectMode('new'); setProjectModeTouched(true); }} /> New Project</label>
+                  <label><input type="radio" name="projectMode" checked={projectMode === 'existing'} onChange={() => { setProjectMode('existing'); setProjectModeTouched(true); setProjectQuery(''); setProjectOptions([]); updateDraft({ jobNumbers: '' }); }} /> Existing Project</label>
+                  <label><input type="radio" name="projectMode" checked={projectMode === 'new'} onChange={() => { setProjectMode('new'); setProjectModeTouched(true); setProjectQuery(''); setProjectOptions([]); updateDraft({ jobNumbers: '' }); }} /> New Project</label>
                 </div>
               </fieldset>
               {projectMode === 'existing'
