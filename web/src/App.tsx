@@ -440,6 +440,7 @@ export default function App() {
   const { instance, accounts } = useMsal();
   const account = accounts[0];
   const [packets, setPackets] = useState<Packet[]>([]);
+  const siteUsersRef = useRef<SiteUser[]>([]);
   const [selected, setSelected] = useState<Packet | null>(null);
   const [draft, setDraft] = useState<Packet | null>(null);
   const [saving, setSaving] = useState(false);
@@ -495,7 +496,8 @@ export default function App() {
     setLoading(true); setError('');
     try {
       const data = await fetchData('/api/packets');
-      setPackets((data.items ?? []).map(item => mapPacket(item, data.users ?? [])));
+      siteUsersRef.current = Array.isArray(data.users) ? data.users : [];
+      setPackets((data.items ?? []).map(item => mapPacket(item, siteUsersRef.current)));
     } catch (e) { setError(e instanceof Error ? e.message : 'Failed to load checklists.'); }
     finally { setLoading(false); }
   };
@@ -522,7 +524,11 @@ export default function App() {
       if (!packetResponse.ok || !phaseResponse.ok)
         throw new Error('Unable to load this checklist or its phases (HTTP ' +
           (packetResponse.ok ? phaseResponse.status : packetResponse.status) + ').');
-      const detail = await packetResponse.json() as { item: GraphItem; users?: SiteUser[] };
+      // Support both API response versions during development:
+      // legacy GET /packets/{id} returned a bare Graph item, while newer
+      // versions wrap it as { item, users }. A stale API must not break phases.
+      const detailResponse = await packetResponse.json() as
+        GraphItem | { item?: GraphItem; users?: SiteUser[] };
       const phaseData = await phaseResponse.json() as {
         items?: GraphItem[];
         diagnostics?: {
@@ -531,8 +537,15 @@ export default function App() {
         };
       };
       if (requestId !== openRequest.current) return;
+      const wrapped = 'item' in detailResponse && detailResponse.item
+        ? detailResponse as { item: GraphItem; users?: SiteUser[] } : null;
+      const item = wrapped?.item ?? detailResponse as GraphItem;
+      const users = wrapped?.users?.length ? wrapped.users : siteUsersRef.current;
+      const refreshed = item && typeof item.id === 'string' && item.fields
+        ? mapPacket(item, users)
+        : packet;
       const fullPacket: Packet = {
-        ...mapPacket(detail.item, detail.users ?? []),
+        ...refreshed,
         phases: mapPhases(phaseData.items ?? [])
       };
       setSelected(fullPacket);
