@@ -768,7 +768,7 @@ export default function App() {
         {loading && <p role="status">Loading SharePoint data…</p>}
 
         {draft ? <>
-          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { setDraft(null); setStagedAttachments({}); setQueuedFileDeletes({}); }}>← Cancel</button><h1>{draft.id ? 'Checklist #' + draft.id + ' — Pending Changes' : 'New Field Packet Checklist'}</h1></div>
+          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { openRequest.current++; setDraft(null); setSelected(null); setDetailLoaded(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Cancel</button><h1>{draft.id ? 'Checklist #' + draft.id + ' — Pending Changes' : 'New Field Packet Checklist'}</h1></div>
           <div className="form">
             <section className="panel"><h2>General Information</h2>
               <label className="field">Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
@@ -888,6 +888,9 @@ export default function App() {
               <p><strong>Project Number:</strong> {selected.jobNumbers}</p>
               <p><strong>Status:</strong> {selected.status}</p>
               <p><strong>Created By:</strong> {selected.createdBy || 'Not available'}</p>
+              <p><strong>Project Manager:</strong> {selected.projectManager?.displayName || 'Not specified'}</p>
+              <p><strong>Approver:</strong> {selected.secondaryApprover?.displayName || selected.projectManager?.displayName || 'Not specified'}</p>
+              <p><strong>Techs:</strong> {selected.techs?.map(person => person.displayName).join(', ') || 'Not specified'}</p>
               <p><strong>Site Access:</strong> {selected.siteAccess || 'Not specified'}</p>
               <p><strong>Comments:</strong> {selected.comments || 'None'}</p>
             </section>
