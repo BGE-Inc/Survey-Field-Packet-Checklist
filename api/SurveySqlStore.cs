@@ -53,20 +53,50 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         string? SiteAccess, string? Comments, string? ProjectManagerNumber,
         string? SecondaryApproverNumber, string? TechNumbersJson, string? CreatedByNumber);
 
+    // These values are taken only from the API's validated Entra access token.
+    // The SPA's displayed username is not an authenticated API identity claim.
     private static string? AuthenticatedEmail(ClaimsPrincipal? principal) =>
         new[]
         {
             principal?.FindFirst("preferred_username")?.Value,
             principal?.FindFirst("upn")?.Value,
+            principal?.FindFirst(ClaimTypes.Upn)?.Value,
+            principal?.FindFirst("email")?.Value,
+            principal?.FindFirst("emails")?.Value,
             principal?.FindFirst(ClaimTypes.Email)?.Value,
-            principal?.FindFirst("unique_name")?.Value
-        }.FirstOrDefault(email => !string.IsNullOrWhiteSpace(email) && email.Contains('@'));
+            principal?.FindFirst("unique_name")?.Value,
+            principal?.Identity?.Name
+        }
+        .Where(candidate => !string.IsNullOrWhiteSpace(candidate))
+        .Select(candidate => candidate!.Trim())
+        .FirstOrDefault(candidate => candidate.Contains('@') &&
+            !candidate.Contains(' ') && candidate.Length <= 320);
+
+    private static string? AuthenticatedDisplayName(ClaimsPrincipal? principal)
+    {
+        var name = new[]
+        {
+            principal?.FindFirst("name")?.Value,
+            principal?.FindFirst(ClaimTypes.Name)?.Value,
+            principal?.Identity?.Name
+        }.FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate) &&
+            !candidate.Contains('@') && candidate.Trim().Contains(' '));
+        if (!string.IsNullOrWhiteSpace(name)) return name.Trim();
+
+        var first = principal?.FindFirst("given_name")?.Value?.Trim();
+        var last = principal?.FindFirst("family_name")?.Value?.Trim();
+        return !string.IsNullOrWhiteSpace(first) && !string.IsNullOrWhiteSpace(last)
+            ? $"{first} {last}" : null;
+    }
 
     private async Task<string> CurrentEmployeeNumber(SqlConnection connection, SqlTransaction? transaction, CancellationToken ct)
     {
-        var email = AuthenticatedEmail(contextAccessor.HttpContext?.User);
-        if (string.IsNullOrWhiteSpace(email))
-            throw new InvalidOperationException("The signed-in user has no employee email claim.");
+        var principal = contextAccessor.HttpContext?.User;
+        if (principal?.Identity?.IsAuthenticated != true)
+            throw new InvalidOperationException("An authenticated Entra access token is required to create a checklist.");
+
+        var email = AuthenticatedEmail(principal);
+        var displayName = AuthenticatedDisplayName(principal);
 
         async Task<string?> FindUniqueEmployee(string candidate)
         {
@@ -86,8 +116,12 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             return employeeNumbers.Count == 1 ? employeeNumbers[0] : null;
         }
 
-        var employeeNumber = await FindUniqueEmployee(email);
-        if (!string.IsNullOrWhiteSpace(employeeNumber)) return employeeNumber;
+        string? employeeNumber = null;
+        if (!string.IsNullOrWhiteSpace(email))
+        {
+            employeeNumber = await FindUniqueEmployee(email);
+            if (!string.IsNullOrWhiteSpace(employeeNumber)) return employeeNumber;
+        }
 
         // Some employees sign into the DEV app using a separate admin Entra
         // identity (e.g., ADM.First.Last@company) while UKG stores the
@@ -96,8 +130,9 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         // when UKG resolves the candidate to exactly one employee number.
         // Production installations should use a verified account-alias map.
         var prefix = config["EmployeeIdentity:AdminAccountPrefix"]?.Trim();
-        var at = email.IndexOf('@');
-        if (!string.IsNullOrWhiteSpace(prefix) && at > prefix.Length &&
+        var at = email?.IndexOf('@') ?? -1;
+        if (!string.IsNullOrWhiteSpace(email) &&
+            !string.IsNullOrWhiteSpace(prefix) && at > prefix.Length &&
             email[..at].StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
         {
             var standardEmail = email[prefix.Length..];
@@ -105,9 +140,36 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             if (!string.IsNullOrWhiteSpace(employeeNumber)) return employeeNumber;
         }
 
+        // Some API access tokens omit UPN/email but still carry a verified
+        // Entra 'name' claim. In DEV only, permit an unambiguous exact match
+        // of that authenticated name to ukg.Employee.fullName. This is not
+        // strong enough for production auditing; production should use an
+        // immutable Entra object-ID-to-employee-number mapping.
+        if (config.GetValue<bool>("EmployeeIdentity:AllowUniqueDisplayNameFallback") &&
+            !string.IsNullOrWhiteSpace(displayName))
+        {
+            await using var command = new SqlCommand("""
+                SELECT DISTINCT CONVERT(NVARCHAR(50), [number])
+                FROM [ukg].[Employee]
+                WHERE LOWER(LTRIM(RTRIM(fullName))) = LOWER(@DisplayName)
+                  AND NULLIF(LTRIM(RTRIM(CONVERT(NVARCHAR(50), [number]))), '') IS NOT NULL
+                """, connection, transaction);
+            command.Parameters.Add("@DisplayName", SqlDbType.NVarChar, 255).Value = displayName;
+            var matches = new List<string>();
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+                matches.Add(reader.GetString(0));
+            if (matches.Count == 1) return matches[0];
+            if (matches.Count > 1)
+                throw new InvalidOperationException(
+                    "More than one UKG employee matches the authenticated user's display name. " +
+                    "An administrator must provide a verified Entra identity mapping.");
+        }
+
         throw new InvalidOperationException(
-            "The signed-in Microsoft account could not be mapped uniquely to ukg.Employee.number. " +
-            "Verify its UKG email address, or configure a verified admin-account alias before saving.");
+            "The API's validated Entra token does not provide a uniquely resolvable employee identity. " +
+            "The access token may omit email/UPN even though the frontend shows a signed-in email. " +
+            "Check the API identity claims or configure a verified Entra object-ID mapping.");
     }
 
     private async Task<string> ResolveWritePerson(SqlConnection connection, SqlTransaction transaction, PersonWrite person, CancellationToken ct)
