@@ -38,11 +38,19 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 var routes = app.MapGroup("/api").RequireAuthorization().RequireScope("access_as_user");
 routes.MapGet("/me", (System.Security.Claims.ClaimsPrincipal user) =>
     Results.Ok(new { name = user.Identity?.Name, authenticated = true }));
-routes.MapGet("/packets", async (SurveySqlStore sql, CancellationToken ct) =>
+routes.MapGet("/packets", async (SurveySqlStore sql, ILogger<SurveySqlStore> logger, CancellationToken ct) =>
 {
     try { return Results.Json(await sql.ReadPackets(ct)); }
-    catch (SqlException) { return Results.Problem("Unable to load survey checklists from SQL.", statusCode: 502); }
-    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (SqlException ex)
+    {
+        logger.LogError(ex, "Survey checklist dashboard SQL query failed");
+        return Results.Problem("Unable to load survey checklists from SQL. Check API logs for the SQL error.", statusCode: 502);
+    }
+    catch (InvalidOperationException ex)
+    {
+        logger.LogError(ex, "Survey checklist dashboard dependency or configuration failed");
+        return Results.Problem(ex.Message, statusCode: 503);
+    }
 });
 routes.MapGet("/packets/{id:int}", async (int id, SurveySqlStore sql, CancellationToken ct) =>
 {
