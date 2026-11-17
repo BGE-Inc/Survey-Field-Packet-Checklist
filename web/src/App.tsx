@@ -873,7 +873,7 @@ export default function App() {
             <section className="panel phase-panel">
               <div className="toolbar phase-panel-heading">
                 <h2>Phases</h2>
-                <button type="button" onClick={() => updateDraft({ phases: [...draft.phases, {
+                <button type="button" onClick={() => { updateDraft({ phases: [...draft.phases, {
                   phaseId: Math.max(0, ...draft.phases.map(p => p.phaseId)) + 1,
                   phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: []
                 }] });
