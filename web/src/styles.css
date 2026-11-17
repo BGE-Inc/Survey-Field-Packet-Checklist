@@ -138,3 +138,9 @@ button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
 .phase-file-error{color:#b42318;font-size:12px;font-weight:600;margin:0}
 .phase-upload-disabled{cursor:not-allowed;opacity:.6}
 .checklist-form-progress{font-size:13px;color:#562052;font-weight:600}
+
+
+/* Pre-save attachment preview/download link */
+.phase-attachment-file a.phase-staged-link{color:#742774;text-decoration:underline;text-underline-offset:2px;font-weight:600;cursor:pointer}
+.phase-attachment-file a.phase-staged-link:hover{color:#5b1d5b}
+.phase-attachment-file a.phase-staged-link:focus-visible{outline:2px solid #0078d4;outline-offset:2px}
