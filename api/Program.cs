@@ -467,36 +467,79 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
     private async Task<Dictionary<string, int>> SiteUserIds(CancellationToken ct)
     {
         var (siteId, _, _) = await ResolveLists(ct);
-        string? next = $"sites/{Uri.EscapeDataString(siteId)}/lists?$select=id,displayName&$top=200";
-        string? userListId = null;
-        while (next is not null)
+        var escapedSiteId = Uri.EscapeDataString(siteId);
+        string? userListId = config["SharePoint:UserInformationListId"];
+
+        if (string.IsNullOrWhiteSpace(userListId))
         {
-            var page = await Get(next, ct);
-            foreach (var list in page.GetProperty("value").EnumerateArray())
-                if (string.Equals(list.GetProperty("displayName").GetString(), "User Information List", StringComparison.OrdinalIgnoreCase))
+            // Hidden system lists are excluded from ordinary Graph list discovery.
+            // Explicitly selecting 'system' includes the User Information List.
+            string? next = $"sites/{escapedSiteId}/lists?$select=id,name,displayName,system&$top=200";
+            while (next is not null)
+            {
+                var page = await Get(next, ct);
+                foreach (var list in page.GetProperty("value").EnumerateArray())
+                {
+                    var internalName = list.TryGetProperty("name", out var name) ? name.GetString() : null;
+                    var displayName = list.TryGetProperty("displayName", out var display) ? display.GetString() : null;
+                    if (string.Equals(internalName, "users", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(displayName, "User Information List", StringComparison.OrdinalIgnoreCase))
+                    {
+                        userListId = list.GetProperty("id").GetString();
+                        break;
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(userListId)) break;
+                next = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
+                if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Unexpected Microsoft Graph pagination URL.");
+            }
+
+            // A filtered Graph request can expose the hidden user list on tenants
+            // where it remains omitted even from expanded system-list enumeration.
+            if (string.IsNullOrWhiteSpace(userListId))
+            {
+                var filter = Uri.EscapeDataString("displayName eq 'User Information List'");
+                var page = await Get($"sites/{escapedSiteId}/lists?$filter={filter}&$select=id,name,displayName,system", ct);
+                foreach (var list in page.GetProperty("value").EnumerateArray())
+                {
                     userListId = list.GetProperty("id").GetString();
-            next = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
-            if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Unexpected Microsoft Graph paging URL.");
+                    if (!string.IsNullOrWhiteSpace(userListId)) break;
+                }
+            }
         }
-        if (userListId is null)
-            throw new InvalidOperationException("SharePoint User Information List is unavailable through Microsoft Graph; person IDs cannot be resolved safely.");
+
+        if (string.IsNullOrWhiteSpace(userListId))
+            throw new InvalidOperationException(
+                "Could not discover the DEV SharePoint User Information List using Microsoft Graph. " +
+                "Its GUID can be configured as SharePoint:UserInformationListId if Graph cannot enumerate system lists.");
+
         var users = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        next = $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(userListId)}/items?$expand=fields&$top=200";
-        while (next is not null)
+        string? itemsNext = $"sites/{escapedSiteId}/lists/{Uri.EscapeDataString(userListId)}/items?$expand=fields&$top=200";
+        while (itemsNext is not null)
         {
-            var page = await Get(next, ct);
+            var page = await Get(itemsNext, ct);
             foreach (var item in page.GetProperty("value").EnumerateArray())
             {
                 if (!item.TryGetProperty("fields", out var fields)) continue;
-                var email = fields.TryGetProperty("EMail", out var v) ? v.ToString() :
-                    fields.TryGetProperty("Email", out v) ? v.ToString() : "";
-                if (!string.IsNullOrWhiteSpace(email) && int.TryParse(item.GetProperty("id").ToString(), out var lookupId))
-                    users[email.Trim()] = lookupId;
+                if (!int.TryParse(item.GetProperty("id").ToString(), out var lookupId)) continue;
+
+                // SharePoint's internal user list typically uses EMail. Some sites
+                // also return Email or login claims in the Name / UserName fields.
+                foreach (var fieldName in new[] { "EMail", "Email", "UserName", "Name" })
+                {
+                    if (!fields.TryGetProperty(fieldName, out var value)) continue;
+                    var email = value.ToString().Trim();
+                    var membership = "i:0#.f|membership|";
+                    if (email.StartsWith(membership, StringComparison.OrdinalIgnoreCase))
+                        email = email[membership.Length..];
+                    if (!string.IsNullOrWhiteSpace(email) && email.Contains('@'))
+                        users[email] = lookupId;
+                }
             }
-            next = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
-            if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Unexpected Microsoft Graph paging URL.");
+            itemsNext = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
+            if (itemsNext is not null && !itemsNext.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected Microsoft Graph pagination URL.");
         }
         return users;
     }
@@ -505,7 +548,7 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
     {
         if (person.Id > 0 && string.IsNullOrWhiteSpace(person.Email)) return person.Id;
         if (string.IsNullOrWhiteSpace(person.Email) || !siteUsers.TryGetValue(person.Email.Trim(), out var id))
-            throw new ArgumentException($"The selected employee {person.DisplayName ?? person.Email ?? "(unknown)"} is not registered on the DEV SharePoint site. No checklist changes were saved.");
+            throw new ArgumentException($"The selected employee {person.DisplayName ?? person.Email ?? "(unknown)"} is not present in the DEV SharePoint site user directory. Their SharePoint person lookup ID must be established before saving. No checklist changes were saved.");
         return id;
     }
 
