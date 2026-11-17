@@ -122,3 +122,19 @@ button.checklist-save-button:not(.item){min-width:184px;min-height:42px;padding:
 .catalog-search-header{position:sticky;top:0;z-index:1;padding:8px;background:#fff;border-bottom:1px solid #edebe9}
 .catalog-search-header input{display:block;width:100%;min-width:0;min-height:35px;border:1px solid #8a8886;border-radius:3px;background:#fff;color:#242424;padding:8px 10px;font-size:13px;font-weight:400}
 .catalog-search-header input:focus-visible{outline:2px solid #0078d4;outline-offset:1px}
+
+
+/* Pre-save phase attachments: queued files and deferred removal controls. */
+.phase-attachment-file{flex-wrap:wrap;min-width:0}
+.phase-staged-name{flex:1;min-width:120px;overflow-wrap:anywhere;font-size:13px}
+.phase-attachment-staged{border-color:#d8badd;background:#fbf6fb}
+.phase-attachment-removed{opacity:.72;background:#f8f8f8}
+.phase-attachment-removed a{text-decoration:line-through}
+.phase-file-status{font-size:12px;color:#605e5c;white-space:nowrap}
+.phase-attachment-staged .phase-file-status{color:#6b286b;font-weight:600}
+button.phase-file-action:not(.item){background:transparent;border:1px solid #d0d0d0;color:#323130;padding:4px 8px;font-size:12px;min-height:27px;white-space:nowrap}
+button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
+.phase-attachment-hint{font-size:12px;color:#605e5c;line-height:1.4}
+.phase-file-error{color:#b42318;font-size:12px;font-weight:600;margin:0}
+.phase-upload-disabled{cursor:not-allowed;opacity:.6}
+.checklist-form-progress{font-size:13px;color:#562052;font-weight:600}
