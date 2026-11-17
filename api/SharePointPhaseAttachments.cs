@@ -114,6 +114,7 @@ sealed class SharePointPhaseAttachments(
     private async Task<string> RequestDigest(string token, CancellationToken ct)
     {
         using var request = Request(HttpMethod.Post, "_api/contextinfo", token);
+        request.Content = new ByteArrayContent([]);
         using var response = await _client.SendAsync(request, ct);
         var root = await JsonResponse(response, ct);
         if (root.TryGetProperty("FormDigestValue", out var digest))
@@ -213,15 +214,14 @@ sealed class SharePointPhaseAttachments(
         request.Content = new ByteArrayContent(data.ToArray());
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         using var response = await _client.SendAsync(request, ct);
-        await CheckResponse(response, ct);
-
-        // Read the canonical URL returned by SharePoint rather than guessing
-        // its server-relative attachment directory.
-        var created = (await ListForItem(itemId, token, ct))
-            .FirstOrDefault(file => string.Equals(file.id, storedName, StringComparison.Ordinal));
-        if (created is null)
-            throw new InvalidOperationException("SharePoint accepted the upload, but the saved attachment could not be located.");
-        return new PhaseAttachment(created.id, created.name, data.Length, created.url);
+        var uploaded = await JsonResponse(response, ct);
+        // SharePoint REST normally returns the uploaded attachment's canonical
+        // URL; don't report upload failure just because it isn't listed yet.
+        var relative = uploaded.TryGetProperty("ServerRelativeUrl", out var location)
+            ? location.GetString() : null;
+        var url = relative is null ? "" :
+            new Uri(new Uri(_siteUrl.GetLeftPart(UriPartial.Authority)), relative).AbsoluteUri;
+        return new PhaseAttachment(storedName, fileName, data.Length, url);
     }
 
     public async Task DeleteAttachment(int checklistId, int phaseId, string fileId, CancellationToken ct)
