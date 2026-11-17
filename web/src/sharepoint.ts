@@ -1,40 +1,133 @@
 import type { Packet, Phase, Person } from './types';
 
-export type GraphItem = { id: string; fields?: Record<string, unknown> };
+export type GraphItem = {
+  id: string;
+  fields?: Record<string, unknown>;
+  createdBy?: { user?: { displayName?: string }; application?: { displayName?: string } };
+};
+export type SiteUser = { id: number; displayName: string; email: string };
+
 const value = (fields: Record<string, unknown>, key: string) => String(fields[key] ?? '');
-const person = (fields: Record<string, unknown>) => {
-  const raw = fields.User;
+const display = (raw: unknown): string => {
+  if (typeof raw === 'string') return raw.trim();
   if (typeof raw === 'object' && raw !== null) {
     const entry = raw as Record<string, unknown>;
-    return String(entry.DisplayName ?? entry.LookupValue ?? '');
+    for (const key of ['DisplayName', 'LookupValue', 'displayName', 'Title', 'title', 'name']) {
+      if (typeof entry[key] === 'string' && (entry[key] as string).trim())
+        return (entry[key] as string).trim();
+    }
   }
-  return value(fields, 'UserLookupId') || value(fields, 'AuthorLookupId');
+  return '';
 };
-const lookupPerson = (fields: Record<string, unknown>, key: string): Person | null => {
-  const id = Number(fields[key + 'LookupId'] ?? 0);
-  return id > 0 ? { id, displayName: String(fields[key] ?? 'User #' + id), email: '' } : null;
+function personIds(raw: unknown): number[] {
+  if (raw == null || raw === '') return [];
+  if (Array.isArray(raw)) return raw.flatMap(personIds);
+  if (typeof raw === 'number') return Number.isSafeInteger(raw) && raw > 0 ? [raw] : [];
+  if (typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    return personIds(obj.LookupId ?? obj.lookupId ?? obj.Id ?? obj.id ?? obj.results ?? obj.value);
+  }
+  if (typeof raw !== 'string') return [];
+  const text = raw.trim();
+  if (!text) return [];
+  if (text.startsWith('[') || text.startsWith('{')) {
+    try { return personIds(JSON.parse(text)); } catch { /* Try numeric format below. */ }
+  }
+  if (!/^\d+(?:[\s;,#|]+\d+)*$/.test(text)) return [];
+  return (text.match(/\d+/g) ?? []).map(Number).filter(id => Number.isSafeInteger(id) && id > 0);
+}
+function resolvePerson(id: number, users: SiteUser[]): Person {
+  const found = users.find(user => user.id === id);
+  return {
+    id,
+    displayName: found?.displayName && !/^sharepoint user #/i.test(found.displayName)
+      ? found.displayName : 'Unknown SharePoint user',
+    email: found?.email ?? ''
+  };
+}
+function personByName(name: string, users: SiteUser[]): Person | null {
+  const normalized = name.trim().toLowerCase();
+  if (!normalized || /^\d+$/.test(normalized)) return null;
+  const matches = users.filter(user =>
+    user.displayName.trim().toLowerCase() === normalized ||
+    user.email.trim().toLowerCase() === normalized);
+  return matches.length === 1 ? resolvePerson(matches[0].id, users) : null;
+}
+const lookupPerson = (fields: Record<string, unknown>, key: string, users: SiteUser[]): Person | null => {
+  const id = personIds(fields[key + 'LookupId'])[0];
+  const raw = fields[key];
+  const name = display(raw);
+  if (id) {
+    const resolved = resolvePerson(id, users);
+    // A SharePoint lookup's displayed value is often returned when explicitly selected.
+    return {
+      ...resolved,
+      displayName: resolved.displayName === 'Unknown SharePoint user' && name && !/^\d+$/.test(name)
+        ? name : resolved.displayName
+    };
+  }
+  return personByName(name, users);
 };
-const lookupPeople = (fields: Record<string, unknown>, key: string): Person[] => {
-  const raw = fields[key + 'LookupId'];
-  const ids = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[;,]/) : [];
-  return ids.map(v => Number(v)).filter(id => id > 0).map(id => ({ id, displayName: 'User #' + id, email: '' }));
+const lookupPeople = (fields: Record<string, unknown>, key: string, users: SiteUser[]): Person[] => {
+  const ids = personIds(fields[key + 'LookupId']);
+  if (ids.length) return [...new Set(ids)].map(id => resolvePerson(id, users));
+
+  // Microsoft Graph may return multi-person field values as an array, a
+  // JSON-serialized array, or as a delimited display-value string.
+  const raw = fields[key];
+  let entries: unknown[] = [];
+  if (Array.isArray(raw)) entries = raw;
+  else if (typeof raw === 'string' && /^[\[{]/.test(raw.trim())) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      entries = Array.isArray(parsed) ? parsed : [parsed];
+    } catch { entries = [raw]; }
+  } else if (typeof raw === 'string') entries = raw.split(/\s*;\s*#?\s*|\s*,\s*/);
+  else if (raw != null) entries = [raw];
+
+  const resolved: Person[] = [];
+  for (const entry of entries) {
+    const id = personIds(entry)[0];
+    const match = id ? resolvePerson(id, users) : personByName(display(entry), users);
+    if (match && !resolved.some(existing => existing.id === match.id)) resolved.push(match);
+  }
+  return resolved;
 };
-export function mapPacket(item: GraphItem): Packet {
+const createdByName = (item: GraphItem, fields: Record<string, unknown>, users: SiteUser[]): string => {
+  // The custom SharePoint 'User' column is the person who submitted the
+  // checklist. Prefer it when set over the app-only audit identity.
+  const requester = lookupPerson(fields, 'User', users);
+  if (requester?.displayName && requester.displayName !== 'Unknown SharePoint user')
+    return requester.displayName;
+
+  const graphName = item.createdBy?.user?.displayName || item.createdBy?.application?.displayName;
+  if (graphName?.trim()) return graphName.trim();
+
+  // The legacy application principal isn't an employee. Don't display its ID
+  // as if it were a person's name.
+  const author = lookupPerson(fields, 'Author', users);
+  if (author?.displayName && author.displayName !== 'Unknown SharePoint user')
+    return author.displayName;
+  return 'Not available';
+};
+
+export function mapPacket(item: GraphItem, users: SiteUser[] = []): Packet {
   const fields = item.fields ?? {};
   return {
     id: Number(item.id),
     jobNames: value(fields, 'JobNames'),
     jobNumbers: value(fields, 'JobNumbers'),
     status: value(fields, 'Status') || 'Unknown',
-    createdBy: person(fields),
+    createdBy: createdByName(item, fields, users),
     siteAccess: value(fields, 'SiteAccess'),
     comments: value(fields, 'Comments'),
-    projectManager: lookupPerson(fields, 'RPLSs'),
-    secondaryApprover: lookupPerson(fields, 'SecondaryApprover'),
-    techs: lookupPeople(fields, 'Techs'),
+    projectManager: lookupPerson(fields, 'RPLSs', users),
+    secondaryApprover: lookupPerson(fields, 'SecondaryApprover', users),
+    techs: lookupPeople(fields, 'Techs', users),
     phases: []
   };
 }
+
 export function parseSurveyTasks(raw: unknown): Phase['tasks'] {
   if (raw == null || raw === '') return [];
   try {
