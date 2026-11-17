@@ -110,3 +110,5 @@ button.checklist-save-button:not(.item){min-width:184px;min-height:42px;padding:
   button.checklist-save-button:not(.item){width:100%}
   .editor-heading{align-items:flex-start}
 }
+
+.checklist-form-footer-error{color:#b42318;font-weight:600;line-height:1.4}
