@@ -8,11 +8,29 @@ The **only application data tables** are in Azure SQL database `bgeazrpowerappsD
 
 | SQL table | Purpose |
 | --- | --- |
-| `dbo.Survey_FieldPacketChecklists` | Parent checklist, status, project, employee numbers, and auditing |
+| `dbo.Survey_FieldPacketChecklists` | Parent checklist, status, project, region code, employee numbers, and auditing |
 | `dbo.Survey_FieldPacketPhases` | Phases linked to the parent by `ParentID`, and survey tasks stored in `Tasks` JSON |
 | `dbo.Survey_FieldPacketTaskCatalog` | Active Survey Type / Sub Type dropdown values |
 
 `ProjectManagerNumber`, `SecondaryApproverNumber`, `CreatedByNumber`, `ModifiedByNumber`, and the JSON array `TechNumbersJson` store **`ukg.Employee.number` values**; names and emails are joined from `ukg.Employee` when reading records. The API identifies the signed-in employee using their Entra email claim, then queries UKG for the matching employee number.
+
+### Survey request regions
+
+The checklist editor loads region options from `[vp].[OrgMapping]` using
+`RegionCode` and `RegionName`, limited to **TXH, TXN, TXC, and SE**.
+The selected region code is required for new or edited checklists and is
+stored in the existing `dbo.Survey_FieldPacketChecklists.Region` column
+(`NVARCHAR(100)`). The region also appears on the dashboard and checklist
+details. No database migration or extra table is needed.
+
+**Security:** The Region column prepares for region-scoped administration,
+but by itself it does not limit visibility. The current API still returns
+all checklists to signed-in users. Before enabling region-based admin access,
+define a trusted mapping from each admin's authenticated Entra identity to
+the region codes they are allowed to manage, then enforce that rule in the
+API for list, item, phase, attachment, and write endpoints—not only in the
+frontend. Existing records with a NULL Region must be assigned before
+region-based enforcement can be activated.
 
 The API saves a checklist and all its phases in **one SQL transaction**. Existing checklists can only be updated while SQL status is `Pending Changes`. Newly submitted checklists start at `Pending Approval`. Approval automation has not been connected yet.
 
