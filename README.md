@@ -39,18 +39,19 @@ Required configuration in `api/appsettings.Development.json`:
 
 The library must have a **Number** column with display name `PhaseID`. Its value is `dbo.Survey_FieldPacketPhases.ID`, the **unique SQL row ID**, *not* the logical `PhaseID` (1, 2, 3...) within a checklist.
 
-Files are stored in folders resembling:
+New uploads are stored **directly in one document folder**, with no per-phase subfolders:
 
 ```text
 Documents/
   Survey Field Packet Checklist/
-    phase-101/
-      <guid>_Boundary.pdf
-    phase-102/
-      <guid>_Notes.docx
+    <guid>_Boundary.pdf     (PhaseID = 101)
+    <guid>_Notes.docx       (PhaseID = 102)
+    <guid>_Survey.jpg       (PhaseID = 101)
 ```
 
-The API sets and verifies the document library's `PhaseID` column **on the phase folder itself and on every uploaded file**. Existing `phase-<ID>` folders created by older builds are backfilled when their phase attachments are next loaded or uploaded. Listing/deletion verify the SQL relationship and document metadata. The frontend stages files until **Save Checklist**; its existing retry behavior is preserved if any file operation fails. Files are limited to 25 MB each. Do not delete SQL phases that have associated files until those documents have been cleaned up; deleting a phase row does not automatically delete documents.
+The API sets and verifies the document library's `PhaseID` **Number column on every uploaded file**, using the unique SQL phase row `dbo.Survey_FieldPacketPhases.ID`. To retrieve or delete attachments, the API filters file metadata by that SQL phase ID, regardless of filename. Existing files from older versions are still readable and removable from legacy `phase-<ID>` subfolders, but new uploads never create those subfolders. The old folders are not moved or deleted automatically.
+
+The frontend stages files until **Save Checklist**, and its retry behavior is preserved if a file operation fails. Files are limited to 25 MB each. SQL phases cannot be deleted while attachments remain in either the new flat folder or an old per-phase folder; remove those files first to avoid orphaned documents.
 
 **Graph permissions:** Uses the existing Graph app registration (`Graph:ClientId`, `Graph:ClientSecret`, `Graph:TenantId` loaded from Azure Key Vault) with **write access to the DEV SharePoint site/document library**. Unlike the previous list-item attachment design, the API no longer needs the SharePoint REST delegated OBO attachment flow. Graph-created document audit columns show the app identity; the real checklist requester is recorded in SQL as `CreatedByNumber`.
 
