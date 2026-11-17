@@ -35,6 +35,23 @@ export function mapPacket(item: GraphItem): Packet {
     phases: []
   };
 }
+export function parseSurveyTasks(raw: unknown): Phase['tasks'] {
+  if (raw == null || raw === '') return [];
+  try {
+    const rows: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!Array.isArray(rows)) return [];
+    return rows.map((item, index) => {
+      if (typeof item !== 'object' || item === null) return null;
+      const value = item as Record<string, unknown>;
+      return {
+        id: 'task-' + index,
+        type: String(value.Type ?? value.type ?? ''),
+        subType: String(value.SubType ?? value.subType ?? ''),
+        notes: String(value.Notes ?? value.notes ?? '')
+      };
+    }).filter((task): task is Phase['tasks'][number] => task !== null);
+  } catch { return []; }
+}
 export function mapPhases(items: GraphItem[]): Phase[] {
   return items.map((item, index) => {
     const fields = item.fields ?? {};
@@ -44,7 +61,7 @@ export function mapPhases(items: GraphItem[]): Phase[] {
       phaseId: Number.isFinite(phaseId) ? phaseId : index + 1,
       phase: value(fields, 'Phase') || value(fields, 'Title'),
       dueDate: rawDate.slice(0, 10),
-      tasks: []
+      tasks: parseSurveyTasks(fields.Tasks)
     };
   }).sort((a, b) => a.phaseId - b.phaseId);
 }
