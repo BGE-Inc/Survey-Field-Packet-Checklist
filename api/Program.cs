@@ -77,6 +77,27 @@ routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload, GraphList
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the save operation.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
+routes.MapGet("/packets/{id:int}/phases/{phaseId:int}/attachments", async (int id, int phaseId, GraphLists graph, CancellationToken ct) =>
+{
+    try { return Results.Ok(await graph.ListAttachments(id, phaseId, ct)); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (HttpRequestException ex) { return Results.Problem("Could not list phase attachments.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
+routes.MapPut("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileName}", async (int id, int phaseId, string fileName, HttpRequest request, GraphLists graph, CancellationToken ct) =>
+{
+    try { return Results.Ok(await graph.UploadAttachment(id, phaseId, fileName, request.Body, request.ContentLength, ct)); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the attachment upload.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
+routes.MapDelete("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileId}", async (int id, int phaseId, string fileId, GraphLists graph, CancellationToken ct) =>
+{
+    try { await graph.DeleteAttachment(id, phaseId, fileId, ct); return Results.NoContent(); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (HttpRequestException ex) { return Results.Problem("Could not delete phase attachment.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
 routes.MapGet("/people", async (string? search, ProjectLookup lookup, CancellationToken ct) =>
 {
     try { return Results.Ok(await lookup.SearchEmployees(search, ct)); }
@@ -283,6 +304,140 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
             types = types.OrderBy(x => x).ToArray(),
             subtypes = subtypeByType.ToDictionary(kvp => kvp.Key, kvp => kvp.Value.OrderBy(x => x).ToArray())
         };
+    }
+
+    private async Task<bool> IsSavedPhase(int checklistId, int phaseId, CancellationToken ct)
+    {
+        if (checklistId <= 0 || phaseId <= 0) return false;
+        var result = JsonSerializer.SerializeToElement(await ReadPhases(checklistId, ct));
+        return result.GetProperty("items").EnumerateArray().Any(item =>
+            item.TryGetProperty("fields", out var fields) &&
+            fields.TryGetProperty("PhaseID", out var id) &&
+            int.TryParse(id.ToString(), out var n) && n == phaseId);
+    }
+
+    private async Task<JsonElement?> FindDriveItem(string path, CancellationToken ct)
+    {
+        try { return await Get(path, ct); }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { return null; }
+    }
+
+    private async Task<(string SiteId, string FolderId)?> AttachmentFolder(int checklistId, int phaseId, bool create, CancellationToken ct)
+    {
+        if (!await IsSavedPhase(checklistId, phaseId, ct))
+            throw new ArgumentException("Save this phase before managing attachments.");
+        var (siteId, _, _) = await ResolveLists(ct);
+        var drive = $"sites/{Uri.EscapeDataString(siteId)}/drive";
+        var configuredRoot = Required(config, "SharePoint:DocumentFolderName");
+        if (configuredRoot.Contains('/') || configuredRoot.Contains('\\'))
+            throw new InvalidOperationException("DocumentFolderName must refer to a folder in Shared Documents.");
+        var root = await FindDriveItem($"{drive}/root:/{Uri.EscapeDataString(configuredRoot)}", ct)
+            ?? throw new InvalidOperationException("The configured DEV SharePoint document folder does not exist.");
+        if (!root.TryGetProperty("folder", out _))
+            throw new InvalidOperationException("Configured document location is not a folder.");
+        var parent = root;
+        foreach (var folderName in new[] { $"Checklist-{checklistId}", $"Phase-{phaseId}" })
+        {
+            var parentId = parent.GetProperty("id").GetString()
+                ?? throw new InvalidOperationException("Missing document folder ID.");
+            var folder = await FindDriveItem($"{drive}/items/{Uri.EscapeDataString(parentId)}:/{Uri.EscapeDataString(folderName)}", ct);
+            if (folder is null && !create) return null;
+            if (folder is null)
+            {
+                try
+                {
+                    folder = await SendJson(HttpMethod.Post,
+                        $"{drive}/items/{Uri.EscapeDataString(parentId)}/children",
+                        new Dictionary<string, object> {
+                            ["name"] = folderName,
+                            ["folder"] = new { },
+                            ["@microsoft.graph.conflictBehavior"] = "fail"
+                        }, ct);
+                }
+                catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
+                {
+                    folder = await Get($"{drive}/items/{Uri.EscapeDataString(parentId)}:/{Uri.EscapeDataString(folderName)}", ct);
+                }
+            }
+            if (!folder.Value.TryGetProperty("folder", out _))
+                throw new InvalidOperationException("A file exists where the attachment folder should be.");
+            parent = folder.Value;
+        }
+        return (siteId, parent.GetProperty("id").GetString()!);
+    }
+
+    public async Task<object> ListAttachments(int checklistId, int phaseId, CancellationToken ct)
+    {
+        var folder = await AttachmentFolder(checklistId, phaseId, false, ct);
+        if (folder is null) return Array.Empty<object>();
+        var items = new List<object>();
+        string? next = $"sites/{Uri.EscapeDataString(folder.Value.SiteId)}/drive/items/{Uri.EscapeDataString(folder.Value.FolderId)}/children?$top=200";
+        while (next is not null)
+        {
+            var page = await Get(next, ct);
+            foreach (var item in page.GetProperty("value").EnumerateArray())
+            {
+                if (!item.TryGetProperty("file", out _)) continue;
+                var name = item.GetProperty("name").GetString() ?? "";
+                items.Add(new {
+                    id = item.GetProperty("id").GetString(),
+                    name = name.Length > 9 && name[8] == '_' ? name[9..] : name,
+                    size = item.TryGetProperty("size", out var size) ? size.GetInt64() : 0,
+                    url = item.TryGetProperty("webUrl", out var url) ? url.GetString() : ""
+                });
+            }
+            next = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
+            if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected Graph paging URL.");
+        }
+        return items;
+    }
+
+    public async Task<object> UploadAttachment(int checklistId, int phaseId, string fileName, Stream body, long? length, CancellationToken ct)
+    {
+        const int maxBytes = 25 * 1024 * 1024;
+        if (string.IsNullOrWhiteSpace(fileName) || fileName.Length > 180 ||
+            fileName.IndexOfAny(new[] { '/', '\\', ':', '*', '?', '"', '<', '>', '|', '#', '%' }) >= 0 ||
+            fileName is "." or "..")
+            throw new ArgumentException("Invalid attachment name.");
+        if (length > maxBytes) throw new ArgumentException("Attachments cannot exceed 25 MB.");
+        await using var buffer = new MemoryStream();
+        var chunk = new byte[81920];
+        int read;
+        while ((read = await body.ReadAsync(chunk.AsMemory(), ct)) > 0)
+        {
+            if (buffer.Length + read > maxBytes) throw new ArgumentException("Attachments cannot exceed 25 MB.");
+            buffer.Write(chunk, 0, read);
+        }
+        if (buffer.Length == 0) throw new ArgumentException("Attachment is empty.");
+        var folder = await AttachmentFolder(checklistId, phaseId, true, ct)
+            ?? throw new InvalidOperationException("Unable to create the phase folder.");
+        var storedName = Guid.NewGuid().ToString("N")[..8] + "_" + fileName;
+        var path = $"sites/{Uri.EscapeDataString(folder.SiteId)}/drive/items/{Uri.EscapeDataString(folder.FolderId)}:/{Uri.EscapeDataString(storedName)}:/content";
+        var token = await _credential.GetTokenAsync(new TokenRequestContext(["https://graph.microsoft.com/.default"]), ct);
+        using var request = new HttpRequestMessage(HttpMethod.Put, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+        request.Content = new ByteArrayContent(buffer.ToArray());
+        request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+        using var response = await _client.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+        return new {
+            id = json.RootElement.GetProperty("id").GetString(), name = fileName,
+            url = json.RootElement.GetProperty("webUrl").GetString(), size = buffer.Length
+        };
+    }
+
+    public async Task DeleteAttachment(int checklistId, int phaseId, string fileId, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(fileId) || fileId.Length > 200) throw new ArgumentException("Invalid attachment ID.");
+        var folder = await AttachmentFolder(checklistId, phaseId, false, ct)
+            ?? throw new ArgumentException("No attachments found for this phase.");
+        var files = JsonSerializer.SerializeToElement(await ListAttachments(checklistId, phaseId));
+        if (!files.EnumerateArray().Any(f => f.GetProperty("id").GetString() == fileId))
+            throw new ArgumentException("Attachment does not belong to this phase.");
+        await SendJson(HttpMethod.Delete,
+            $"sites/{Uri.EscapeDataString(folder.SiteId)}/drive/items/{Uri.EscapeDataString(fileId)}", null, ct);
     }
 
     // UKG employees are searched in SQL; site-local SharePoint person IDs are resolved at save time.
