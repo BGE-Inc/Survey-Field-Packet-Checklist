@@ -549,3 +549,59 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
   .form .phase-task-columns{display:none}
   .form .phase-task-section{padding:10px}
 }
+
+
+/* Desktop checklist editor: the whole screen is one fixed workspace.
+   Only the fields inside General Information and Phases need to scroll. */
+.page.page-editor{
+  display:flex;
+  flex-direction:column;
+  width:100%;
+  height:calc(100dvh - 58px);
+  min-height:0;
+  overflow:hidden;
+  padding-top:18px;
+  padding-bottom:18px;
+}
+.page-editor .editor-heading{
+  flex:0 0 auto;
+  min-height:36px;
+}
+.page-editor .form{
+  flex:1 1 auto;
+  min-height:0;
+  width:100%;
+  margin-top:16px;
+  grid-template-rows:minmax(0,1fr) auto;
+  align-items:stretch;
+  row-gap:16px;
+}
+.page-editor .form > .general-info-panel,
+.page-editor .form > .phase-panel{
+  height:100%;
+  max-height:100%;
+  min-height:0;
+}
+.page-editor .checklist-form-footer{
+  margin:0;
+  min-width:0;
+  padding:14px 20px;
+}
+/* On narrow or very short viewports, keep the page accessible rather than
+   clipping the save action; each card still scrolls within its own height. */
+@media(max-width:800px), (max-height:620px){
+  .page.page-editor{
+    height:auto;
+    min-height:calc(100dvh - 58px);
+    overflow:visible;
+  }
+  .page-editor .form{
+    flex:none;
+    grid-template-rows:auto;
+  }
+  .page-editor .form > .general-info-panel,
+  .page-editor .form > .phase-panel{
+    height:clamp(440px,65dvh,700px);
+    max-height:none;
+  }
+}
