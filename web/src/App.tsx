@@ -334,11 +334,14 @@ export default function App() {
         const response = await fetch('/api/survey-task-options', {
           headers: { Authorization: 'Bearer ' + token }, signal: controller.signal
         });
-        if (!response.ok) throw new Error('Survey type suggestions unavailable (HTTP ' + response.status + '). You can still enter types manually.');
+        if (!response.ok) throw new Error('Survey Task Catalog unavailable (HTTP ' + response.status + '). Check the backend and DEV SharePoint list access.');
         setTaskOptions(await response.json() as { types: string[]; subtypes: Record<string, string[]> });
         setTaskOptionsError('');
       } catch (e) {
-        if (!controller.signal.aborted) setTaskOptionsError(e instanceof Error ? e.message : 'Could not load survey types.');
+        if (!controller.signal.aborted) {
+          setTaskOptions({ types: [], subtypes: {} });
+          setTaskOptionsError(e instanceof Error ? e.message : 'Could not load Survey Task Catalog.');
+        }
       }
     };
     void loadTaskOptions();
@@ -467,15 +470,23 @@ export default function App() {
                   ? <p className="phase-empty">No survey types have been added</p>
                   : p.tasks.map(task => <div className="phase-task-row" key={task.id}>
                     <label className="field phase-task-input"><span className="phase-mobile-label">Type *</span>
-                      <input list={'survey-type-options-' + p.phaseId} placeholder="Type" value={task.type}
-                        onChange={e => updateSurveyTask(p.phaseId, task.id, { type: e.target.value, subType: '' })}/>
+                      <select aria-label="Survey Type" value={task.type}
+                        onChange={e => updateSurveyTask(p.phaseId, task.id, { type: e.target.value, subType: '' })}>
+                        <option value="">Select Type</option>
+                        {task.type && !taskOptions.types.includes(task.type) &&
+                          <option value={task.type}>{task.type} (saved)</option>}
+                        {taskOptions.types.map(type => <option key={type} value={type}>{type}</option>)}
+                      </select>
                     </label>
                     <label className="field phase-task-input"><span className="phase-mobile-label">Sub Type</span>
-                      <input list={'survey-subtype-options-' + p.phaseId + '-' + task.id} placeholder="Sub Type"
-                        value={task.subType} onChange={e => updateSurveyTask(p.phaseId, task.id, { subType: e.target.value })}/>
-                      <datalist id={'survey-subtype-options-' + p.phaseId + '-' + task.id}>
-                        {(taskOptions.subtypes[task.type] ?? []).map(subtype => <option key={subtype} value={subtype}/>)}
-                      </datalist>
+                      <select aria-label="Survey Sub Type" value={task.subType} disabled={!task.type}
+                        onChange={e => updateSurveyTask(p.phaseId, task.id, { subType: e.target.value })}>
+                        <option value="">Select Sub Type</option>
+                        {task.subType && !(taskOptions.subtypes[task.type] ?? []).includes(task.subType) &&
+                          <option value={task.subType}>{task.subType} (saved)</option>}
+                        {(taskOptions.subtypes[task.type] ?? []).map(subtype =>
+                          <option key={subtype} value={subtype}>{subtype}</option>)}
+                      </select>
                     </label>
                     <label className="field phase-task-input"><span className="phase-mobile-label">Notes</span>
                       <input placeholder="Enter notes" value={task.notes} onChange={e => updateSurveyTask(p.phaseId, task.id, { notes: e.target.value })}/>
@@ -483,9 +494,6 @@ export default function App() {
                     <button type="button" className="phase-icon-button" aria-label={'Delete survey type row'} title="Delete Type"
                       onClick={() => deleteSurveyTask(p.phaseId, task.id)}>✕</button>
                   </div>)}
-                <datalist id={'survey-type-options-' + p.phaseId}>
-                  {taskOptions.types.map(type => <option key={type} value={type}/>)}
-                </datalist>
                 <PhaseAttachments packetId={draft.id} phaseId={p.phaseId}
                   enabled={draft.id > 0 && Boolean(selected?.phases.some(previous => previous.phaseId === p.phaseId))}
                   token={accessToken}/>
