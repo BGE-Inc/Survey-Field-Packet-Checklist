@@ -19,3 +19,23 @@ button.project-combo-toggle:not(.item):hover{background:#f3f2f1}
 .project-combo-option:hover,.project-combo-option.active{background:#f3f2f1}
 .project-combo-option[aria-selected="true"]{box-shadow:inset 3px 0 #742774}
 .project-combo-info{padding:12px;color:#605e5c;font-size:13px}
+
+
+/* Searchable project and employee comboboxes with inline selected chips */
+.project-combo,.people-combo{position:relative;min-width:0}
+.picker-control{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-height:40px;padding:4px 38px 4px 6px;border:1px solid #8a8886;border-radius:3px;background:#fff;position:relative;cursor:text}
+.picker-control:focus-within{outline:2px solid #0078d4;outline-offset:1px}
+.field .picker-control input{flex:1 1 135px;min-width:110px;width:0;min-height:27px;padding:2px 5px;border:0;outline:none;background:transparent;font-size:13px;font-weight:400}
+.field .picker-control input:focus-visible{outline:none}
+.picker-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 6px 4px 9px;background:#f1e5f1;border:1px solid #d8badd;border-radius:4px;font-size:12px;font-weight:600;color:#562052}
+.picker-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button.picker-chip-remove:not(.item){display:grid;place-items:center;flex:none;min-width:18px;width:18px;height:18px;min-height:18px;padding:0;border:0;border-radius:3px;background:transparent;color:#562052;font-size:16px;font-weight:400;line-height:1}
+button.picker-chip-remove:not(.item):hover{background:#e3cbe5}
+button.picker-chevron:not(.item){position:absolute;right:0;top:0;bottom:0;min-height:0;width:35px;padding:0;border:0;border-left:1px solid #e1dfdd;background:#fff;color:#323130;border-radius:0 3px 3px 0;font-size:19px}
+button.picker-chevron:not(.item):hover{background:#f3f2f1}
+.picker-options{position:absolute;z-index:30;left:0;right:0;top:calc(100% + 2px);max-height:250px;overflow:auto;background:#fff;border:1px solid #8a8886;border-radius:3px;box-shadow:0 6px 18px #0002}
+.picker-option{display:grid;gap:3px;padding:9px 12px;cursor:pointer;font-size:13px;font-weight:400}
+.picker-option span{font-size:12px;color:#605e5c}
+.picker-option:hover,.picker-option.active{background:#f3f2f1}
+.picker-option[aria-selected="true"]{box-shadow:inset 3px 0 #742774}
+.picker-info{padding:11px 12px;color:#605e5c;font-size:13px;font-weight:400}
