@@ -77,7 +77,7 @@ const lookupPeople = (fields: Record<string, unknown>, key: string, users: SiteU
   // than discarding them just because LookupIds are present.
   let entries: unknown[] = [];
   if (Array.isArray(raw)) entries = raw;
-  else if (typeof raw === 'string' && /^[\\[{]/.test(raw.trim())) {
+  else if (typeof raw === 'string' && (raw.trim().startsWith('[') || raw.trim().startsWith('{'))) {
     try {
       const parsed: unknown = JSON.parse(raw);
       entries = Array.isArray(parsed) ? parsed : [parsed];
