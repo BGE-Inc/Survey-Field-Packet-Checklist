@@ -605,10 +605,24 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
                 "Its GUID can be configured as SharePoint:UserInformationListId if Graph cannot enumerate system lists.");
 
         var users = new Dictionary<int, SitePerson>();
-        string? itemsNext = $"sites/{escapedSiteId}/lists/{Uri.EscapeDataString(userListId)}/items?$expand=fields&$top=200";
+        var userItemsPath = $"sites/{escapedSiteId}/lists/{Uri.EscapeDataString(userListId)}/items";
+        // Explicit selection helps Graph return Title/EMail from this hidden
+        // system list. Some tenants reject the selection; preserve the original
+        // query as a compatibility fallback.
+        var usingBasicQuery = false;
+        string? itemsNext = $"{userItemsPath}?$expand=fields($select=Title,EMail,Name)&$top=200";
         while (itemsNext is not null)
         {
-            var page = await Get(itemsNext, ct);
+            JsonElement page;
+            try { page = await Get(itemsNext, ct); }
+            catch (HttpRequestException ex) when (
+                ex.StatusCode == HttpStatusCode.BadRequest && !usingBasicQuery)
+            {
+                usingBasicQuery = true;
+                itemsNext = $"{userItemsPath}?$expand=fields&$top=200";
+                users.Clear();
+                continue;
+            }
             foreach (var item in page.GetProperty("value").EnumerateArray())
             {
                 if (!item.TryGetProperty("fields", out var fields) || fields.ValueKind != JsonValueKind.Object) continue;
