@@ -183,25 +183,28 @@ sealed class SurveyDocumentLibrary(
 
     private static string PhaseFolder(int rowId) => $"phase-{rowId}";
 
+    // All new attachments live directly in the configured document folder.
+    // SQL phase row ID is stored in the file's PhaseID metadata, not in its path.
     private async Task<PhaseLocation?> Location(int checklistId, int phaseId, bool create, CancellationToken ct)
     {
         var rowId = await store.PhaseRowId(checklistId, phaseId, ct);
         if (rowId is null) return null;
         var library = await ResolveLibrary(ct);
-        JsonElement root;
-        try { root = await Folder(library, _folderName, null, create, ct); }
+        JsonElement folder;
+        try { folder = await Folder(library, _folderName, null, create, ct); }
         catch (FileNotFoundException) when (!create) { return null; }
-        JsonElement phase;
-        try { phase = await Folder(library, PhaseFolder(rowId.Value),
-            Text(root, "id") ?? throw new InvalidOperationException("Document folder ID missing."),
-            create, ct); }
-        catch (FileNotFoundException) when (!create) { return null; }
-        var phaseFolderId = Text(phase, "id")
-            ?? throw new InvalidOperationException("Phase folder ID missing.");
-        // This writes the library PhaseID on the phase folder itself (which is
-        // what users see in the Documents view), including existing folders.
-        await EnsurePhaseMetadata(library, phaseFolderId, rowId.Value, ct);
-        return new PhaseLocation(rowId.Value, library, phaseFolderId);
+        return new PhaseLocation(rowId.Value, library,
+            Text(folder, "id") ?? throw new InvalidOperationException("Document folder ID missing."));
+    }
+
+    private async Task<string?> LegacyPhaseFolderId(PhaseLocation location, CancellationToken ct)
+    {
+        // Older builds placed attachments inside phase-<SQL row ID> folders.
+        // Keep them readable/deletable without creating additional subfolders.
+        var path = $"{Drive(location.Library)}/items/{Uri.EscapeDataString(location.FolderId)}:" +
+            $"/{Uri.EscapeDataString(PhaseFolder(location.RowId))}";
+        var legacy = await GetFolder(path, ct);
+        return legacy is null ? null : Text(legacy.Value, "id");
     }
 
     private static bool MatchingPhase(JsonElement item, string field, int rowId)
@@ -233,11 +236,8 @@ sealed class SurveyDocumentLibrary(
         }
     }
 
-    // Both a phase folder and every file are SharePoint library list items.
-    // Link each to the unique SQL Survey_FieldPacketPhases.ID (not the
-    // per-checklist phase sequence number), using the column's internal name.
-    // This also repairs older phase folders created before this metadata was
-    // written to folders.
+    // Store the unique SQL Survey_FieldPacketPhases.ID (not the logical
+    // phase sequence number) in each uploaded file's PhaseID number field.
     private async Task EnsurePhaseMetadata(
         Library library, string driveItemId, int sqlPhaseRowId, CancellationToken ct)
     {
@@ -274,18 +274,21 @@ sealed class SurveyDocumentLibrary(
             $"SharePoint document-library PhaseID could not be verified for SQL phase {sqlPhaseRowId}.");
     }
 
-    private async Task<List<StoredFile>> ListForLocation(PhaseLocation location, CancellationToken ct)
+    private async Task<List<StoredFile>> ListMatchingFiles(
+        PhaseLocation location, string folderId, CancellationToken ct)
     {
         var results = new List<StoredFile>();
-        string? next = $"{Drive(location.Library)}/items/{Uri.EscapeDataString(location.FolderId)}/children?$top=200";
+        string? next = $"{Drive(location.Library)}/items/{Uri.EscapeDataString(folderId)}/children?$top=200";
         while (next is not null)
         {
             var items = await Get(next, ct);
             foreach (var item in items.GetProperty("value").EnumerateArray())
             {
+                // The top-level folder can also contain older phase-* folders.
+                // Only files with the exact SQL PhaseID metadata belong here.
                 if (!item.TryGetProperty("file", out _)) continue;
                 var itemId = Text(item, "id");
-                if (string.IsNullOrEmpty(itemId)) continue;
+                if (string.IsNullOrWhiteSpace(itemId)) continue;
                 var listItem = await FileListItem(location.Library, itemId, ct);
                 if (!MatchingPhase(listItem, location.Library.PhaseColumn, location.RowId)) continue;
                 var storedName = Text(item, "name") ?? "";
@@ -296,10 +299,22 @@ sealed class SurveyDocumentLibrary(
                     Text(item, "webUrl") ?? ""));
             }
             next = Text(items, "@odata.nextLink");
-            if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+            if (next is not null &&
+                !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Unexpected Graph folder pagination URL.");
         }
         return results;
+    }
+
+    private async Task<List<StoredFile>> ListForLocation(PhaseLocation location, CancellationToken ct)
+    {
+        // Filter documents by their SQL phase ID instead of deriving identity
+        // from a per-phase directory. Include old phase folder files too.
+        var result = await ListMatchingFiles(location, location.FolderId, ct);
+        var legacyId = await LegacyPhaseFolderId(location, ct);
+        if (legacyId is not null)
+            result.AddRange(await ListMatchingFiles(location, legacyId, ct));
+        return result;
     }
 
     public async Task<bool> PhaseHasDocuments(int sqlPhaseRowId, CancellationToken ct)
@@ -311,15 +326,20 @@ sealed class SurveyDocumentLibrary(
         if (parent is null) return false;
         var parentId = Text(parent.Value, "id")
             ?? throw new InvalidOperationException("Document folder is missing an ID.");
-        var phaseFolder = await GetFolder(
-            $"{drive}/items/{Uri.EscapeDataString(parentId)}:/{Uri.EscapeDataString(PhaseFolder(sqlPhaseRowId))}", ct);
-        if (phaseFolder is null) return false;
-        var folderId = Text(phaseFolder.Value, "id")
-            ?? throw new InvalidOperationException("Phase document folder is missing an ID.");
-        var children = await Get(
-            $"{drive}/items/{Uri.EscapeDataString(folderId)}/children?$top=1", ct);
-        return children.TryGetProperty("value", out var files) &&
-            files.ValueKind == JsonValueKind.Array && files.GetArrayLength() > 0;
+        var location = new PhaseLocation(sqlPhaseRowId, library, parentId);
+
+        // A legacy folder with any contents still references this phase,
+        // even if an older file lacks its PhaseID metadata.
+        var legacyId = await LegacyPhaseFolderId(location, ct);
+        if (legacyId is not null)
+        {
+            var legacyContents = await Get(
+                $"{drive}/items/{Uri.EscapeDataString(legacyId)}/children?$top=1", ct);
+            if (legacyContents.TryGetProperty("value", out var value) &&
+                value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0)
+                return true;
+        }
+        return (await ListMatchingFiles(location, parentId, ct)).Count > 0;
     }
 
     public async Task CheckReady(CancellationToken ct)
@@ -400,7 +420,7 @@ sealed class SurveyDocumentLibrary(
     {
         if (string.IsNullOrWhiteSpace(fileId)) throw new ArgumentException("File ID is required.");
         var location = await Location(checklistId, phaseId, false, ct)
-            ?? throw new ArgumentException("This phase has no document folder.");
+            ?? throw new ArgumentException("The document-library folder could not be found.");
         var owned = (await ListForLocation(location, ct))
             .Any(file => string.Equals(file.id, fileId, StringComparison.Ordinal));
         if (!owned) throw new ArgumentException("The file is not linked to this checklist phase.");
