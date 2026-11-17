@@ -438,7 +438,7 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
         if (string.IsNullOrWhiteSpace(fileId) || fileId.Length > 200) throw new ArgumentException("Invalid attachment ID.");
         var folder = await AttachmentFolder(checklistId, phaseId, false, ct)
             ?? throw new ArgumentException("No attachments found for this phase.");
-        var files = JsonSerializer.SerializeToElement(await ListAttachments(checklistId, phaseId));
+        var files = JsonSerializer.SerializeToElement(await ListAttachments(checklistId, phaseId, ct));
         if (!files.EnumerateArray().Any(f => f.GetProperty("id").GetString() == fileId))
             throw new ArgumentException("Attachment does not belong to this phase.");
         await SendJson(HttpMethod.Delete,
