@@ -844,7 +844,7 @@ export default function App() {
 
   return <>
     <header className="app-header"><div className="brand"><span className="brand-mark">▦</span><span>Survey Field Packet Checklist</span></div><span>{account?.username ?? 'Microsoft sign-in required'}</span></header>
-    <main className={account && !draft && !selected ? 'page page-home' : 'page'}>
+    <main className={account && draft ? 'page page-editor' : account && !selected ? 'page page-home' : 'page'}>
       {!account ? <section className="panel"><h1>Survey Field Packet Checklist</h1><p>Sign in to view survey checklists from Azure SQL.</p><button onClick={() => void instance.loginRedirect({ scopes })}>Sign in with Microsoft</button></section> : <>
         {error && <p role="alert" style={{ color: '#b42318' }}>{error}</p>}
         {loading && <p role="status">Loading survey data…</p>}
