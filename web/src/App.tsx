@@ -455,6 +455,8 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [detailLoaded, setDetailLoaded] = useState(false);
   const openRequest = useRef(0);
+  const newlyCreatedChecklistId = useRef<number | null>(null);
+  const newlyCreatedPayload = useRef<string | null>(null);
   const [error, setError] = useState('');
 
   const accessToken = async () => {
@@ -593,6 +595,8 @@ export default function App() {
       phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, tasks: p.tasks.filter(t => t.id !== taskId) } : p)
     } : null);
   const edit = (packet: Packet) => {
+    newlyCreatedChecklistId.current = null;
+    newlyCreatedPayload.current = null;
     setStagedAttachments({});
     setQueuedFileDeletes({});
     setAttachmentsRevision(0);
@@ -653,38 +657,55 @@ export default function App() {
     setSaving(true);
     setSaveProgress('Saving checklist and phases…');
     setError('');
+    const payloadJson = JSON.stringify({
+      jobNames: draft.jobNames, jobNumbers: draft.jobNumbers,
+      siteAccess: draft.siteAccess, comments: draft.comments,
+      projectManager: draft.projectManager ?? null,
+      techs: draft.techs ?? [],
+      secondaryApprover: differentApprover ? draft.secondaryApprover ?? null : null,
+      phases: draft.phases.map(p => ({
+        phaseId: p.phaseId, phase: p.phase, dueDate: p.dueDate || null,
+        tasks: p.tasks.map(t => ({ type: t.type, subType: t.subType, notes: t.notes }))
+      }))
+    });
+    const completingInitialUpload = draft.id > 0 && newlyCreatedChecklistId.current === draft.id;
+    if (completingInitialUpload && newlyCreatedPayload.current !== payloadJson) {
+      setError('This checklist was already saved as Pending Approval. Changes to fields or phases are locked. ' +
+        'Undo those edits to finish uploading remaining attachments, or have the status changed to Pending Changes.');
+      setSaving(false);
+      setSaveProgress('');
+      return;
+    }
     let savedChecklistId = draft.id;
-    let checklistSaved = false;
+    let checklistSaved = completingInitialUpload;
     try {
       const token = await accessToken();
-      const response = await fetch('/api/packets' + (draft.id ? '/' + draft.id : ''), {
-        method: draft.id ? 'PUT' : 'POST',
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jobNames: draft.jobNames, jobNumbers: draft.jobNumbers,
-          siteAccess: draft.siteAccess, comments: draft.comments,
-          projectManager: draft.projectManager ?? null,
-          techs: draft.techs ?? [],
-          secondaryApprover: differentApprover ? draft.secondaryApprover ?? null : null,
-          phases: draft.phases.map(p => ({
-            phaseId: p.phaseId, phase: p.phase, dueDate: p.dueDate || null,
-            tasks: p.tasks.map(t => ({ type: t.type, subType: t.subType, notes: t.notes }))
-          }))
-        })
-      });
-      if (!response.ok) {
-        const details = await response.json().catch(() => null) as { error?: string; detail?: string } | null;
-        throw new Error(details?.error || details?.detail ||
-          'Unable to save the checklist to SharePoint (HTTP ' + response.status + ').');
+      if (!completingInitialUpload) {
+        const response = await fetch('/api/packets' + (draft.id ? '/' + draft.id : ''), {
+          method: draft.id ? 'PUT' : 'POST',
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: payloadJson
+        });
+        if (!response.ok) {
+          const details = await response.json().catch(() => null) as { error?: string; detail?: string } | null;
+          throw new Error(details?.error || details?.detail ||
+            'Unable to save the checklist to SharePoint (HTTP ' + response.status + ').');
+        }
+        const result = await response.json() as { id?: number; saved?: boolean };
+        if (!result.id || !result.saved) throw new Error('SharePoint did not confirm the saved checklist ID.');
+        savedChecklistId = result.id;
+        checklistSaved = true;
+        if (!draft.id) {
+          newlyCreatedChecklistId.current = result.id;
+          newlyCreatedPayload.current = payloadJson;
+        }
+        // Store the server-side ID immediately so an upload failure can retry
+        // without creating another parent checklist.
+        setDraft(current => current ? { ...current, id: result.id! } : null);
+        setSelected({ ...draft, id: result.id });
+      } else {
+        setSaveProgress('Resuming outstanding attachment uploads…');
       }
-      const result = await response.json() as { id?: number; saved?: boolean };
-      if (!result.id || !result.saved) throw new Error('SharePoint did not confirm the saved checklist ID.');
-      savedChecklistId = result.id;
-      checklistSaved = true;
-      // Retain the saved ID immediately. If a file upload fails, retry uses PUT
-      // on this checklist instead of creating a duplicate POST.
-      setDraft(current => current ? { ...current, id: result.id! } : null);
-      setSelected({ ...draft, id: result.id });
 
       let completed = 0;
       const total = pendingFiles.length +
@@ -732,6 +753,8 @@ export default function App() {
       setAttachmentsRevision(value => value + 1);
       setStagedAttachments({});
       setQueuedFileDeletes({});
+      newlyCreatedChecklistId.current = null;
+      newlyCreatedPayload.current = null;
       setDraft(null);
       setSelected(null);
       setSaveProgress('');
@@ -768,7 +791,7 @@ export default function App() {
         {loading && <p role="status">Loading SharePoint data…</p>}
 
         {draft ? <>
-          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { openRequest.current++; setDraft(null); setSelected(null); setDetailLoaded(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Cancel</button><h1>{draft.id ? 'Checklist #' + draft.id + ' — Pending Changes' : 'New Field Packet Checklist'}</h1></div>
+          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Cancel</button><h1>{draft.id ? 'Checklist #' + draft.id + ' — Pending Changes' : 'New Field Packet Checklist'}</h1></div>
           <div className="form">
             <section className="panel"><h2>General Information</h2>
               <label className="field">Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
