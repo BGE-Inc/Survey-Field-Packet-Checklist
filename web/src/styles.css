@@ -340,6 +340,7 @@ button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
   resize:vertical;
   overflow:auto;
 }
+.form .general-info-panel,
 .form .phase-panel{
   display:flex;
   flex-direction:column;
@@ -347,9 +348,11 @@ button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
   min-height:0;
   overflow:hidden;
 }
+.form .general-info-panel > h2,
 .form .phase-panel-heading{
   flex:0 0 auto;
 }
+.form .general-info-scroll,
 .form .phase-scroll-area{
   display:grid;
   flex:1 1 auto;
@@ -364,6 +367,7 @@ button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
   scrollbar-gutter:stable;
   overscroll-behavior-y:contain;
 }
+.form .general-info-scroll:focus-visible,
 .form .phase-scroll-area:focus-visible{
   outline:2px solid #742774;
   outline-offset:-2px;
@@ -374,8 +378,10 @@ button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
 }
 @media(max-width:800px){
   .form{grid-template-columns:minmax(0,1fr)}
+  .form .general-info-panel,
   .form .phase-panel{height:clamp(440px,65dvh,700px)}
 }
 @media(prefers-reduced-motion:reduce){
+  .form .general-info-scroll,
   .form .phase-scroll-area{scroll-behavior:auto}
 }
