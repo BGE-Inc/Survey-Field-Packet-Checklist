@@ -319,3 +319,63 @@ button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
 @media(prefers-reduced-motion:reduce){
   .checklist-gallery .checklist-row,.checklist-row-chevron{transition:none}
 }
+
+
+/* Checklist editor: contain phase growth and prevent textarea overflow. */
+.form{
+  grid-template-columns:minmax(0,2fr) minmax(0,3fr);
+  align-items:start;
+}
+.form > .panel,
+.form .field,
+.form .phase-card{
+  min-width:0;
+  max-width:100%;
+}
+.form .field textarea{
+  display:block;
+  width:100%;
+  min-width:0;
+  max-width:100%;
+  resize:vertical;
+  overflow:auto;
+}
+.form .phase-panel{
+  display:flex;
+  flex-direction:column;
+  height:clamp(520px,calc(100dvh - 200px),760px);
+  min-height:0;
+  overflow:hidden;
+}
+.form .phase-panel-heading{
+  flex:0 0 auto;
+}
+.form .phase-scroll-area{
+  display:grid;
+  flex:1 1 auto;
+  align-content:start;
+  gap:16px;
+  min-height:0;
+  min-width:0;
+  width:100%;
+  padding-right:4px;
+  overflow-y:auto;
+  overflow-x:hidden;
+  scrollbar-gutter:stable;
+  overscroll-behavior-y:contain;
+}
+.form .phase-scroll-area:focus-visible{
+  outline:2px solid #742774;
+  outline-offset:-2px;
+}
+.form .phase-scroll-area .phase-card{
+  min-width:0;
+  max-width:100%;
+}
+@media(max-width:800px){
+  .form{grid-template-columns:minmax(0,1fr)}
+  .form .phase-panel{height:clamp(440px,65dvh,700px)}
+}
+@media(prefers-reduced-motion:reduce){
+  .form .phase-scroll-area{scroll-behavior:auto}
+}
