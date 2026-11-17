@@ -468,6 +468,7 @@ export default function App() {
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
   const [loading, setLoading] = useState(false);
   const [detailLoaded, setDetailLoaded] = useState(false);
+  const phaseScrollRef = useRef<HTMLDivElement>(null);
   const openRequest = useRef(0);
   const newlyCreatedChecklistId = useRef<number | null>(null);
   const newlyCreatedPayload = useRef<string | null>(null);
@@ -875,7 +876,12 @@ export default function App() {
                 <button type="button" onClick={() => updateDraft({ phases: [...draft.phases, {
                   phaseId: Math.max(0, ...draft.phases.map(p => p.phaseId)) + 1,
                   phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: []
-                }] })}>+ Add Phase</button>
+                }] });
+                  requestAnimationFrame(() => {
+                    const list = phaseScrollRef.current;
+                    if (list) list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
+                  });
+                }}>+ Add Phase</button>
               </div>
               {taskOptionsError && <div className="phase-file-error" role="alert">
                 {taskOptionsError}
@@ -883,7 +889,9 @@ export default function App() {
                   Reload types
                 </button>
               </div>}
-              {draft.phases.length === 0 && <p className="muted">No phases added. Select Add Phase to begin.</p>}
+              <div ref={phaseScrollRef} className="phase-scroll-area" role="region"
+                aria-label="Checklist phases" tabIndex={0}>
+                {draft.phases.length === 0 && <p className="muted">No phases added. Select Add Phase to begin.</p>}
               {draft.phases.map(p => <div className="phase phase-card" key={p.phaseId}>
                 <div className="phase-top">
                   <label className="field">Phase *
@@ -930,6 +938,7 @@ export default function App() {
                   pendingDeletes={queuedFileDeletes[p.phaseId] ?? []} onToggleDelete={toggleFileRemoval}
                   saving={saving} token={accessToken} revision={attachmentsRevision}/>
               </div>)}
+              </div>
             </section>
             <footer className="checklist-form-footer">
               <div className="checklist-form-footer-copy">
