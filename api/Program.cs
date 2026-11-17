@@ -136,7 +136,8 @@ record PacketWrite(string JobNames, string JobNumbers, string? SiteAccess, strin
     PersonWrite? ProjectManager, List<PersonWrite>? Techs, PersonWrite? SecondaryApprover);
 
 sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
-    ITokenAcquisition tokenAcquisition, IHttpContextAccessor httpContextAccessor)
+    ITokenAcquisition tokenAcquisition, IHttpContextAccessor httpContextAccessor,
+    ProjectLookup projectLookup)
 {
     private readonly HttpClient _client = factory.CreateClient("graph");
     private readonly ClientSecretCredential _credential = new(
@@ -660,15 +661,30 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
 
     public async Task<object> ReadSiteUsers(CancellationToken ct)
     {
-        try { return await SiteUserDirectory(ct); }
+        List<SitePerson> directory;
+        try { directory = await SiteUserDirectory(ct); }
         catch (HttpRequestException ex) when (
             ex.StatusCode == HttpStatusCode.Forbidden ||
             ex.StatusCode == HttpStatusCode.NotFound)
         {
-            // Never block checklist reads just because the user directory cannot
-            // be retrieved. The UI can still display Graph-provided identities.
+            // SharePoint person IDs are site-specific and cannot safely be
+            // joined to SQL without first obtaining a corresponding email.
             return Array.Empty<SitePerson>();
         }
+
+        // Use UKG fullName when available. Keep the email and SharePoint
+        // lookup ID intact for editing / future person-field updates.
+        // An unavailable SQL connection should not block viewing a checklist.
+        try
+        {
+            var names = await projectLookup.ResolveEmployeeNamesByEmail(
+                directory.Select(person => person.Email), ct);
+            return directory.Select(person => names.TryGetValue(person.Email, out var name)
+                ? person with { DisplayName = name }
+                : person).ToArray();
+        }
+        catch (SqlException) { return directory; }
+        catch (InvalidOperationException) { return directory; }
     }
 
     private async Task<Dictionary<string, int>> SiteUserIds(CancellationToken ct)
@@ -859,6 +875,68 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
 
 sealed class ProjectLookup(IConfiguration config)
 {
+    // Match saved SharePoint person emails against UKG's employee directory.
+    // Do not filter to active employees: older checklists can reference people
+    // who have subsequently left the company.
+    public async Task<Dictionary<string, string>> ResolveEmployeeNamesByEmail(
+        IEnumerable<string> userEmails, CancellationToken ct)
+    {
+        var emails = userEmails
+            .Select(email => email.Trim().ToLowerInvariant())
+            .Where(email => email.Length is > 2 and <= 320 && email.Contains('@'))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (emails.Length == 0) return names;
+
+        var connectionInfo = new SqlConnectionStringBuilder
+        {
+            DataSource = config["ProjectSql:Server"] ?? throw new InvalidOperationException("SQL server missing."),
+            InitialCatalog = config["ProjectSql:Database"] ?? throw new InvalidOperationException("SQL database missing."),
+            UserID = config["bgeazrpowerapps:Username"] ?? throw new InvalidOperationException("SQL username missing."),
+            Password = config["bgeazrpowerapps:Password"] ?? throw new InvalidOperationException("SQL password missing."),
+            Encrypt = true, TrustServerCertificate = false, ConnectTimeout = 15
+        };
+        await using var connection = new SqlConnection(connectionInfo.ConnectionString);
+        await connection.OpenAsync(ct);
+        foreach (var batch in emails.Chunk(150))
+        {
+            await using var command = connection.CreateCommand();
+            var parameters = new List<string>(batch.Length);
+            for (var index = 0; index < batch.Length; index++)
+            {
+                var parameter = "@email" + index;
+                parameters.Add(parameter);
+                command.Parameters.Add(parameter, System.Data.SqlDbType.NVarChar, 320).Value = batch[index];
+            }
+
+            command.CommandText = $"""
+                WITH EmployeeMatches AS (
+                    SELECT LOWER(LTRIM(RTRIM(email))) AS Email,
+                           LTRIM(RTRIM(fullName)) AS FullName,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY LOWER(LTRIM(RTRIM(email)))
+                               ORDER BY snapshotDate DESC
+                           ) AS RowNum
+                    FROM [ukg].[Employee]
+                    WHERE LOWER(LTRIM(RTRIM(email))) IN ({string.Join(", ", parameters)})
+                      AND NULLIF(LTRIM(RTRIM(fullName)), '') IS NOT NULL
+                )
+                SELECT Email, FullName
+                FROM EmployeeMatches
+                WHERE RowNum = 1
+                """;
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var email = reader.GetString(0);
+                var name = reader.GetString(1);
+                if (!string.IsNullOrWhiteSpace(name)) names[email] = name;
+            }
+        }
+        return names;
+    }
+
     public async Task<object> SearchEmployees(string? search, CancellationToken ct)
     {
         var term = (search ?? "").Trim();
