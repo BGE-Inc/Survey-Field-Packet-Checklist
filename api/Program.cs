@@ -141,10 +141,7 @@ routes.MapPost("/packets/{id:int}/submit", async (
     {
         return Results.Conflict(new { error = ex.Message });
     }
-    catch (Exception ex) when (
-        ex is SqlException or HttpRequestException or InvalidOperationException or
-        Azure.RequestFailedException or Azure.Identity.AuthenticationFailedException or
-        OperationCanceledException)
+    catch (Exception ex)
     {
         if (claimed)
         {
