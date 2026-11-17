@@ -163,3 +163,7 @@ button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
   .phase-readonly-task{grid-template-columns:1fr}
   .checklist-readonly-note{width:100%;margin-left:0}
 }
+
+
+/* DEV-only diagnostics for phase lookups that unexpectedly return zero rows. */
+.phase-lookup-diagnostics{font-size:12px;line-height:1.5;color:#605e5c;background:#f3f2f1;border-left:3px solid #8a8886;padding:10px 12px;overflow-wrap:anywhere}
