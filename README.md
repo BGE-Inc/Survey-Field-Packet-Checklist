@@ -16,6 +16,12 @@ The **only application data tables** are in Azure SQL database `bgeazrpowerappsD
 
 The API saves a checklist and all its phases in **one SQL transaction**. Existing checklists can only be updated while SQL status is `Pending Changes`. Newly submitted checklists start at `Pending Approval`. Approval automation has not been connected yet.
 
+### Employee identity in DEV
+
+By default, checklist creation resolves the authenticated Microsoft account email to the unique `ukg.Employee.number` and stores that number in `CreatedByNumber` / `ModifiedByNumber`. DEV can also recognize the company's separate elevated account naming convention: the `EmployeeIdentity:AdminAccountPrefix` setting in `appsettings.Development.json` is `ADM.`. When the exact signed-in email is not in UKG, the API removes this prefix **only from the email lookup candidate** and accepts the resulting employee number only if it is unambiguous. SQL audit columns still store only employee numbers. This fallback is **not enabled by default in production**; prefer an explicitly verified admin-account alias mapping there rather than inferring a person's identity from account naming alone.
+
+The task catalog table is initially empty. If the Survey Type dropdown says **No options loaded from SQL**, run `api/sql/seed-survey-task-catalog.sql` in SSMS. The form has a **Reload types** button that refreshes options without discarding an in-progress checklist.
+
 Existing `/api/packets`, `/api/packets/{id}`, `/api/packets/{id}/phases`, `/api/survey-task-options`, `/api/people`, `/api/projects`, and phase attachment routes are retained, but checklist, phase, and catalog data no longer read/write any SharePoint lists.
 
 ## SharePoint document library
