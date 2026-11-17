@@ -655,6 +655,19 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
             itemsNext = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
             if (itemsNext is not null && !itemsNext.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Unexpected Microsoft Graph pagination URL.");
+
+            // Some tenants return HTTP 200 for an explicit fields selection but
+            // silently omit person metadata. Retry the original fields expansion
+            // rather than returning an empty directory and "Unknown user".
+            if (itemsNext is null && !usingBasicQuery &&
+                (users.Count == 0 || users.Values.All(person =>
+                    string.IsNullOrWhiteSpace(person.Email) &&
+                    person.DisplayName.StartsWith("SharePoint user #", StringComparison.OrdinalIgnoreCase))))
+            {
+                usingBasicQuery = true;
+                itemsNext = $"{userItemsPath}?$expand=fields&$top=200";
+                users.Clear();
+            }
         }
         return users.Values.ToList();
     }
