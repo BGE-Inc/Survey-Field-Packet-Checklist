@@ -21,14 +21,17 @@ else if (builder.Environment.IsDevelopment())
     throw new InvalidOperationException("KeyVault:Uri is required in development configuration.");
 }
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
+    .AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"))
+    .EnableTokenAcquisitionToCallDownstreamApi()
+    .AddInMemoryTokenCaches();
 builder.Services.AddAuthorization();
 builder.Services.AddHttpClient("graph", client =>
 {
     client.BaseAddress = new Uri("https://graph.microsoft.com/v1.0/");
     client.Timeout = TimeSpan.FromSeconds(30);
 });
-builder.Services.AddSingleton<GraphLists>();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<GraphLists>();
 builder.Services.AddSingleton<ProjectLookup>();
 var app = builder.Build();
 app.UseDefaultFiles();
@@ -119,7 +122,8 @@ record PersonWrite(int Id, string? DisplayName, string? Email);
 record PacketWrite(string JobNames, string JobNumbers, string? SiteAccess, string? Comments, List<PhaseWrite> Phases,
     PersonWrite? ProjectManager, List<PersonWrite>? Techs, PersonWrite? SecondaryApprover);
 
-sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
+sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
+    ITokenAcquisition tokenAcquisition, IHttpContextAccessor httpContextAccessor)
 {
     private readonly HttpClient _client = factory.CreateClient("graph");
     private readonly ClientSecretCredential _credential = new(
@@ -437,9 +441,9 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
             ?? throw new InvalidOperationException("Unable to create the phase folder.");
         var storedName = Guid.NewGuid().ToString("N")[..8] + "_" + fileName;
         var path = $"sites/{Uri.EscapeDataString(folder.SiteId)}/drive/items/{Uri.EscapeDataString(folder.FolderId)}:/{Uri.EscapeDataString(storedName)}:/content";
-        var token = await _credential.GetTokenAsync(new TokenRequestContext(["https://graph.microsoft.com/.default"]), ct);
+        var token = await WriteGraphToken(ct);
         using var request = new HttpRequestMessage(HttpMethod.Put, path);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Content = new ByteArrayContent(buffer.ToArray());
         request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
         using var response = await _client.SendAsync(request, ct);
@@ -552,12 +556,47 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
         return id;
     }
 
+    // In delegated mode SharePoint writes are attributed to the signed-in
+    // employee. In the original app-only mode they are attributed to
+    // "SharePoint App". Never spoof SharePoint's system-maintained audit fields.
+    private async Task<string> WriteGraphToken(CancellationToken ct)
+    {
+        if (!config.GetValue<bool>("Graph:WriteAsSignedInUser"))
+        {
+            var appToken = await _credential.GetTokenAsync(
+                new TokenRequestContext(["https://graph.microsoft.com/.default"]), ct);
+            return appToken.Token;
+        }
+
+        if (string.IsNullOrWhiteSpace(config["AzureAd:ClientSecret"]))
+            throw new InvalidOperationException(
+                "Delegated SharePoint writes require the API app registration's client secret in " +
+                "Key Vault (AzureAd--ClientSecret). No app-only write fallback will occur.");
+
+        var user = httpContextAccessor.HttpContext?.User;
+        if (user?.Identity?.IsAuthenticated != true)
+            throw new InvalidOperationException(
+                "A signed-in employee is required before writing to SharePoint.");
+
+        var scope = Required(config, "Graph:DelegatedWriteScope");
+        try
+        {
+            return await tokenAcquisition.GetAccessTokenForUserAsync([scope], user: user);
+        }
+        catch (Microsoft.Identity.Client.MsalUiRequiredException)
+        {
+            throw new InvalidOperationException(
+                "The API app registration needs consent for the delegated Microsoft Graph " +
+                "permission " + scope + ", and write access to the DEV SharePoint site. " +
+                "An administrator may need to approve this permission.");
+        }
+    }
+
     private async Task<JsonElement> SendJson(HttpMethod method, string path, object? body, CancellationToken ct)
     {
-        var token = await _credential.GetTokenAsync(
-            new TokenRequestContext(["https://graph.microsoft.com/.default"]), ct);
+        var token = await WriteGraphToken(ct);
         using var request = new HttpRequestMessage(method, path);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         if (body is not null)
             request.Content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json");
         using var response = await _client.SendAsync(request, ct);
