@@ -961,7 +961,7 @@ export default function App() {
                         : '')
                     : 'DEV lookup: backend did not return diagnostics. Verify the latest API is running on port 5000.'}
                 </p>}
-              </>
+              </>}
               {detailLoaded && selected.phases.map(phase => <div className="phase phase-card" key={phase.phaseId}>
                 <div className="phase-readonly-heading">
                   <strong>Phase {phase.phaseId}: {phase.phase || 'Unnamed phase'}</strong>
