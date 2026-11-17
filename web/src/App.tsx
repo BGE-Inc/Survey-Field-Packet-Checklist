@@ -444,6 +444,7 @@ export default function App() {
   const [packets, setPackets] = useState<Packet[]>([]);
   const [selected, setSelected] = useState<Packet | null>(null);
   const [draft, setDraft] = useState<Packet | null>(null);
+  const [collapsedPhaseIds, setCollapsedPhaseIds] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
   const [stagedAttachments, setStagedAttachments] = useState<PhaseFileQueue>({});
   const [queuedFileDeletes, setQueuedFileDeletes] = useState<PhaseFileDeletes>({});
@@ -635,6 +636,7 @@ export default function App() {
       phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, tasks: p.tasks.filter(t => t.id !== taskId) } : p)
     } : null);
   const edit = (packet: Packet) => {
+    setCollapsedPhaseIds([]);
     newlyCreatedChecklistId.current = null;
     newlyCreatedPayload.current = null;
     setStagedAttachments({});
@@ -662,6 +664,7 @@ export default function App() {
         ? previous.filter(id => id !== fileId) : [...previous, fileId] };
     });
   const deletePhase = (phaseId: number) => {
+    setCollapsedPhaseIds(ids => ids.filter(id => id !== phaseId));
     setDraft(current => current ? { ...current, phases: current.phases.filter(p => p.phaseId !== phaseId) } : null);
     setStagedAttachments(current => {
       const result = { ...current }; delete result[phaseId]; return result;
@@ -875,11 +878,17 @@ export default function App() {
             </section>
             <section className="panel phase-panel">
               <div className="toolbar phase-panel-heading">
-                <h2>Phases</h2>
-                <button type="button" onClick={() => { updateDraft({ phases: [...draft.phases, {
-                  phaseId: Math.max(0, ...draft.phases.map(p => p.phaseId)) + 1,
-                  phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: []
-                }] });
+                <div className="phase-panel-title">
+                  <h2>Phases</h2>
+                  <span className="phase-total-count">{draft.phases.length}</span>
+                </div>
+                <button type="button" onClick={() => {
+                  const nextPhaseId = Math.max(0, ...draft.phases.map(p => p.phaseId)) + 1;
+                  setCollapsedPhaseIds(draft.phases.map(p => p.phaseId));
+                  updateDraft({ phases: [...draft.phases, {
+                    phaseId: nextPhaseId,
+                    phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: []
+                  }] });
                   requestAnimationFrame(() => {
                     const list = phaseScrollRef.current;
                     if (list) list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
@@ -895,26 +904,62 @@ export default function App() {
               <div ref={phaseScrollRef} className="phase-scroll-area" role="region"
                 aria-label="Checklist phases" tabIndex={0}>
                 {draft.phases.length === 0 && <p className="muted">No phases added. Select Add Phase to begin.</p>}
-              {draft.phases.map(p => <div className="phase phase-card" key={p.phaseId}>
-                <div className="phase-top">
-                  <label className="field">Phase *
-                    <input value={p.phase} onChange={e => updatePhase(p.phaseId, { phase: e.target.value })}
-                      placeholder="Enter phase name"/>
-                  </label>
-                  <label className="field">Due Date
-                    <input type="date" value={p.dueDate} onChange={e => updatePhase(p.phaseId, { dueDate: e.target.value })}/>
-                  </label>
-                  <button type="button" className="phase-icon-button" aria-label={'Delete phase ' + p.phaseId}
-                    title="Delete Phase" onClick={() => deletePhase(p.phaseId)}>✕</button>
+              {draft.phases.map(p => <div className={'phase phase-card' +
+                (collapsedPhaseIds.includes(p.phaseId) ? ' phase-card-collapsed' : '')} key={p.phaseId}>
+                <div className="phase-card-header">
+                  <div className="phase-index" aria-hidden="true">{String(p.phaseId).padStart(2, '0')}</div>
+                  <button type="button" className="phase-card-toggle"
+                    aria-expanded={!collapsedPhaseIds.includes(p.phaseId)}
+                    aria-controls={'phase-content-' + p.phaseId}
+                    onClick={() => setCollapsedPhaseIds(ids => ids.includes(p.phaseId)
+                      ? ids.filter(id => id !== p.phaseId) : [...ids, p.phaseId])}>
+                    <span className="phase-card-name">{p.phase.trim() || 'Untitled phase'}</span>
+                    <span className="phase-card-summary">
+                      {p.tasks.length} {p.tasks.length === 1 ? 'survey task' : 'survey tasks'}
+                      {p.dueDate ? ' · Due ' + p.dueDate : ''}
+                    </span>
+                  </button>
+                  <div className="phase-card-tools">
+                    <button type="button" className="phase-card-collapse-button"
+                      aria-label={collapsedPhaseIds.includes(p.phaseId) ? 'Expand phase ' + p.phaseId : 'Collapse phase ' + p.phaseId}
+                      aria-expanded={!collapsedPhaseIds.includes(p.phaseId)}
+                      onClick={() => setCollapsedPhaseIds(ids => ids.includes(p.phaseId)
+                        ? ids.filter(id => id !== p.phaseId) : [...ids, p.phaseId])}>
+                      <span aria-hidden="true">{collapsedPhaseIds.includes(p.phaseId) ? '▾' : '▴'}</span>
+                    </button>
+                    <button type="button" className="phase-card-delete"
+                      aria-label={'Delete phase ' + p.phaseId} title="Delete phase"
+                      onClick={() => deletePhase(p.phaseId)}>×</button>
+                  </div>
                 </div>
-                <div className="phase-task-header">
-                  <h3>Survey Types</h3>
-                  <button type="button" onClick={() => addSurveyTask(p.phaseId)}>+ Add Type</button>
-                </div>
-                <div className="phase-task-columns" aria-hidden="true"><span>Type</span><span>Sub Type</span><span>Notes</span><span></span></div>
-                {p.tasks.length === 0
-                  ? <p className="phase-empty">No survey types have been added</p>
-                  : p.tasks.map(task => <div className="phase-task-row" key={task.id}>
+                <div className="phase-card-body" id={'phase-content-' + p.phaseId}
+                  hidden={collapsedPhaseIds.includes(p.phaseId)}>
+                  <div className="phase-top">
+                    <label className="field">Phase name *
+                      <input value={p.phase} onChange={e => updatePhase(p.phaseId, { phase: e.target.value })}
+                        placeholder="Enter phase name"/>
+                    </label>
+                    <label className="field">Due date
+                      <input type="date" value={p.dueDate} onChange={e => updatePhase(p.phaseId, { dueDate: e.target.value })}/>
+                    </label>
+                  </div>
+                  <div className="phase-task-section">
+                    <div className="phase-task-header">
+                      <div className="phase-task-title">
+                        <h3>Survey tasks</h3>
+                        <span>{p.tasks.length ? p.tasks.length + ' added' : 'Define the work for this phase'}</span>
+                      </div>
+                      <button type="button" onClick={() => addSurveyTask(p.phaseId)}>+ Add task</button>
+                    </div>
+                    {p.tasks.length > 0 && <div className="phase-task-columns" aria-hidden="true">
+                      <span>Type</span><span>Sub type</span><span>Notes</span><span></span>
+                    </div>}
+                    {p.tasks.length === 0
+                      ? <div className="phase-task-empty">
+                          <span className="phase-task-empty-icon" aria-hidden="true">+</span>
+                          <span>No tasks yet. Select <strong>Add task</strong> to get started.</span>
+                        </div>
+                      : p.tasks.map(task => <div className="phase-task-row" key={task.id}>
                     <div className="phase-task-input">
                       <CatalogCombo label="Type" value={task.type}
                         options={task.type && !taskOptions.types.includes(task.type)
@@ -935,11 +980,13 @@ export default function App() {
                     <button type="button" className="phase-icon-button" aria-label={'Delete survey type row'} title="Delete Type"
                       onClick={() => deleteSurveyTask(p.phaseId, task.id)}>✕</button>
                   </div>)}
-                <PhaseAttachments packetId={draft.id} phaseId={p.phaseId}
-                  canLoad={draft.id > 0 && Boolean(selected?.phases.some(previous => previous.phaseId === p.phaseId))}
-                  staged={stagedAttachments[p.phaseId] ?? []} onStage={queueFiles} onUnstage={unqueueFile}
-                  pendingDeletes={queuedFileDeletes[p.phaseId] ?? []} onToggleDelete={toggleFileRemoval}
-                  saving={saving} token={accessToken} revision={attachmentsRevision}/>
+                  </div>
+                  <PhaseAttachments packetId={draft.id} phaseId={p.phaseId}
+                    canLoad={draft.id > 0 && Boolean(selected?.phases.some(previous => previous.phaseId === p.phaseId))}
+                    staged={stagedAttachments[p.phaseId] ?? []} onStage={queueFiles} onUnstage={unqueueFile}
+                    pendingDeletes={queuedFileDeletes[p.phaseId] ?? []} onToggleDelete={toggleFileRemoval}
+                    saving={saving} token={accessToken} revision={attachmentsRevision}/>
+                </div>
               </div>)}
               </div>
             </section>
