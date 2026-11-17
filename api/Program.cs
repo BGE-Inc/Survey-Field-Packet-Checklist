@@ -61,12 +61,14 @@ routes.MapPost("/packets", async (PacketWrite payload, GraphLists graph, Cancell
 {
     try { return Results.Json(await graph.SavePacket(null, payload, ct)); }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the save operation.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
 routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload, GraphLists graph, CancellationToken ct) =>
 {
     try { return Results.Json(await graph.SavePacket(id, payload, ct)); }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the save operation.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
 routes.MapGet("/people", async (string? search, ProjectLookup lookup, CancellationToken ct) =>
