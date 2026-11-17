@@ -255,7 +255,7 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
                 if (value.TryGetInt32(out var integer)) return integer;
                 if (value.TryGetDecimal(out var decimalNumber) &&
                     decimalNumber == decimal.Truncate(decimalNumber) &&
-                    decimalNumber is >= int.MinValue and <= int.MaxValue)
+                    decimalNumber >= int.MinValue && decimalNumber <= int.MaxValue)
                     return (int)decimalNumber;
                 break;
             case JsonValueKind.String:
@@ -266,7 +266,7 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
                 if (decimal.TryParse(raw, System.Globalization.NumberStyles.Float,
                         System.Globalization.CultureInfo.InvariantCulture, out var stringDecimal) &&
                     stringDecimal == decimal.Truncate(stringDecimal) &&
-                    stringDecimal is >= int.MinValue and <= int.MaxValue)
+                    stringDecimal >= int.MinValue && stringDecimal <= int.MaxValue)
                     return (int)stringDecimal;
                 break;
             case JsonValueKind.Object:
@@ -299,7 +299,6 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
         var scanned = 0;
         var missingParentFields = 0;
         var unrecognizedParentFields = 0;
-        var knownParents = new HashSet<int>();
         string? next = $"{listPath}?$expand=fields&$top=100";
 
         // The list is shared by every checklist, so match its numeric ParentID
@@ -310,38 +309,26 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
             foreach (var item in page.GetProperty("value").EnumerateArray())
             {
                 scanned++;
-                if (!item.TryGetProperty("fields", out var fields))
-                {
-                    missingParentFields++;
-                    continue;
-                }
+                var itemId = item.GetProperty("id").GetString();
+                var hasFields = item.TryGetProperty("fields", out var fields);
+                if (!hasFields) missingParentFields++;
 
-                var parent = SharePointFieldNumber(fields,
-                    "ParentID", "ParentId", "ParentIDLookupId", "Parent_x0020_ID");
+                var parent = hasFields ? SharePointFieldNumber(fields,
+                    "ParentID", "ParentId", "ParentIDLookupId", "Parent_x0020_ID") : null;
 
-                // Some Graph list responses omit custom fields on collection
-                // expansion. In that case, request this item's fields directly.
-                if (parent is null)
+                // When Graph omits ParentID or the task JSON in the collection
+                // response, fetch this phase item's full fields explicitly.
+                var needsFields = parent is null ||
+                    (parent == parentId && (
+                        !fields.TryGetProperty("Tasks", out _) ||
+                        SharePointFieldNumber(fields, "PhaseID", "PhaseId") is null));
+                var fieldsFromItem = false;
+                if (needsFields && !string.IsNullOrWhiteSpace(itemId))
                 {
-                    var itemId = item.GetProperty("id").GetString();
-                    if (!string.IsNullOrWhiteSpace(itemId))
-                    {
-                        var individualFields = await Get(
-                            $"{listPath}/{Uri.EscapeDataString(itemId)}/fields", ct);
-                        fields = individualFields;
-                        parent = SharePointFieldNumber(fields,
-                            "ParentID", "ParentId", "ParentIDLookupId", "Parent_x0020_ID");
-                        if (parent == parentId)
-                        {
-                            // Keep the API response shape used by mapPhases:
-                            // each list item has an id plus expanded fields.
-                            using var composed = JsonDocument.Parse(JsonSerializer.Serialize(new {
-                                id = itemId, fields
-                            }));
-                            items.Add(composed.RootElement.Clone());
-                            continue;
-                        }
-                    }
+                    fields = await Get($"{listPath}/{Uri.EscapeDataString(itemId)}/fields", ct);
+                    fieldsFromItem = true;
+                    parent = SharePointFieldNumber(fields,
+                        "ParentID", "ParentId", "ParentIDLookupId", "Parent_x0020_ID");
                 }
 
                 if (parent is null)
@@ -349,9 +336,13 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
                     unrecognizedParentFields++;
                     continue;
                 }
-                knownParents.Add(parent.Value);
+
                 if (parent.Value == parentId)
-                    items.Add(item.Clone());
+                {
+                    items.Add(fieldsFromItem
+                        ? JsonSerializer.SerializeToElement(new { id = itemId, fields })
+                        : item.Clone());
+                }
             }
             next = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
             if (next is not null && !next.StartsWith(
@@ -361,9 +352,10 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
 
         // A non-empty list with no readable ParentID is not an empty checklist:
         // surface the missing mapping instead of silently returning zero rows.
-        if (scanned > 0 && items.Count == 0 && unrecognizedParentFields == scanned)
+        if (items.Count == 0 && unrecognizedParentFields > 0)
             throw new InvalidOperationException(
-                "SharePoint returned phase records but no readable ParentID field. " +
+                $"SharePoint returned {scanned} phase record(s), but {unrecognizedParentFields} " +
+                "could not be linked to a checklist because ParentID was missing or unreadable. " +
                 "Check the Phases list's ParentID internal column name.");
 
         return new {
