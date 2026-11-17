@@ -581,7 +581,8 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
         var scope = Required(config, "Graph:DelegatedWriteScope");
         try
         {
-            return await tokenAcquisition.GetAccessTokenForUserAsync([scope], user: user);
+            return await tokenAcquisition.GetAccessTokenForUserAsync(
+                [scope], authenticationScheme: JwtBearerDefaults.AuthenticationScheme, user: user);
         }
         catch (MicrosoftIdentityWebChallengeUserException)
         {
