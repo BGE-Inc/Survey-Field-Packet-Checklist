@@ -74,13 +74,30 @@ routes.MapPost("/packets", async (PacketWrite payload, SurveySqlStore sql, Cance
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (SqlException) { return Results.Problem("SQL rejected the checklist save.", statusCode: 502); }
 });
-routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload, SurveySqlStore sql, CancellationToken ct) =>
+routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload,
+    SurveySqlStore sql, SurveyDocumentLibrary documents, CancellationToken ct) =>
 {
-    try { return Results.Json(await sql.SavePacket(id, payload, ct)); }
+    try
+    {
+        // Never orphan documents by deleting their SQL phase rows.
+        foreach (var rowId in await sql.RemovedPhaseRowIds(
+            id, payload.Phases?.Select(phase => phase.PhaseId) ?? [], ct))
+        {
+            if (await documents.PhaseHasDocuments(rowId, ct))
+                return Results.Conflict(new {
+                    error = "A removed phase still has files in the SharePoint document library. " +
+                        "Remove its attachments and save first, then delete the phase."
+                });
+        }
+        return Results.Json(await sql.SavePacket(id, payload, ct));
+    }
     catch (ChecklistNotEditableException ex) { return Results.Conflict(new { error = ex.Message }); }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (SqlException) { return Results.Problem("SQL rejected the checklist save.", statusCode: 502); }
+    catch (HttpRequestException ex) { return Results.Problem(
+        "Unable to verify document-library files before deleting a phase.",
+        statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
 routes.MapGet("/attachments/ready", async (SurveyDocumentLibrary library, CancellationToken ct) =>
 {
