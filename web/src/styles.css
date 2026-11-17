@@ -605,3 +605,13 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
     max-height:none;
   }
 }
+
+
+/* Region comes from OrgMapping. Show lookup failures without enlarging the field. */
+.form .region-field-error{
+  font-size:12px;
+  line-height:1.4;
+  font-weight:500;
+  color:#aa3027;
+  overflow-wrap:anywhere;
+}
