@@ -460,6 +460,8 @@ export default function App() {
   const [projectLookupError, setProjectLookupError] = useState('');
   const [taskOptions, setTaskOptions] = useState<{ types: string[]; subtypes: Record<string, string[]> }>({ types: [], subtypes: {} });
   const [taskOptionsError, setTaskOptionsError] = useState('');
+  const [regionOptions, setRegionOptions] = useState<{ code: string; name: string }[]>([]);
+  const [regionOptionsError, setRegionOptionsError] = useState('');
   const [taskOptionsReload, setTaskOptionsReload] = useState(0);
 
   const [search, setSearch] = useState('');
@@ -617,6 +619,34 @@ export default function App() {
     void loadTaskOptions();
     return () => controller.abort();
   }, [draft !== null, account?.homeAccountId, taskOptionsReload]);
+  useEffect(() => {
+    if (!draft || !account) return;
+    const controller = new AbortController();
+    const loadRegions = async () => {
+      try {
+        const token = await accessToken();
+        if (controller.signal.aborted) return;
+        const response = await fetch('/api/regions', {
+          headers: { Authorization: 'Bearer ' + token }, signal: controller.signal
+        });
+        if (!response.ok) {
+          const problem = await response.json().catch(() => null) as { detail?: string } | null;
+          throw new Error(problem?.detail || 'Could not load regions (HTTP ' + response.status + ').');
+        }
+        const results = await response.json() as { code: string; name: string }[];
+        if (controller.signal.aborted) return;
+        setRegionOptions(results);
+        setRegionOptionsError(results.length ? '' : 'No allowed regions were found in vp.OrgMapping.');
+      } catch (e) {
+        if (!controller.signal.aborted) {
+          setRegionOptions([]);
+          setRegionOptionsError(e instanceof Error ? e.message : 'Could not load regions.');
+        }
+      }
+    };
+    void loadRegions();
+    return () => controller.abort();
+  }, [draft !== null, account?.homeAccountId]);
   const addSurveyTask = (phaseId: number) => {
     const task: SurveyTask = { id: crypto.randomUUID(), type: '', subType: '', notes: '' };
     setDraft(current => current ? {
@@ -681,6 +711,9 @@ export default function App() {
     if (!draft.jobNames.trim() || !draft.jobNumbers.trim()) {
       setError('Job name and project number are required.'); return;
     }
+    if (!regionOptions.some(option => option.code === draft.region)) {
+      setError('Select a valid region (TXH, TXN, TXC, or SE).'); return;
+    }
     if (!draft.projectManager || !(draft.techs?.length) || (differentApprover && !draft.secondaryApprover)) {
       setError('Project Manager, Techs, and any separate Approver are required.'); return;
     }
@@ -701,7 +734,7 @@ export default function App() {
     setSaveProgress('Saving checklist and phases…');
     setError('');
     const payloadJson = JSON.stringify({
-      jobNames: draft.jobNames, jobNumbers: draft.jobNumbers,
+      jobNames: draft.jobNames, jobNumbers: draft.jobNumbers, region: draft.region,
       siteAccess: draft.siteAccess, comments: draft.comments,
       projectManager: draft.projectManager ?? null,
       techs: draft.techs ?? [],
@@ -868,6 +901,16 @@ export default function App() {
                     loading={projectLookupLoading} error={projectLookupError}
                     onQuery={setProjectQuery} onSelect={number => updateDraft({ jobNumbers: number })}/>
                 : <label className="field">Project Number *<input value={draft.jobNumbers} onChange={e => updateDraft({ jobNumbers: e.target.value })} placeholder="Enter project number"/></label>}
+              <label className="field">Region *
+                <select value={draft.region ?? ''} disabled={!regionOptions.length}
+                  onChange={e => updateDraft({ region: e.target.value })}>
+                  <option value="">{regionOptions.length ? 'Select region' : 'Loading regions…'}</option>
+                  {regionOptions.map(option => <option key={option.code} value={option.code}>
+                    {option.code} — {option.name}
+                  </option>)}
+                </select>
+                {regionOptionsError && <span className="region-field-error" role="alert">{regionOptionsError}</span>}
+              </label>
               <PeoplePicker label="Project Manager *" value={draft.projectManager ? [draft.projectManager] : []} onChange={people => updateDraft({ projectManager: people[0] ?? null })} token={accessToken} />
               <label><input type="checkbox" checked={differentApprover} onChange={e => { setDifferentApprover(e.target.checked); if (!e.target.checked) updateDraft({ secondaryApprover: null }); }} /> Is the approver different than the project surveyor?</label>
               {differentApprover && <PeoplePicker label="Approver *" value={draft.secondaryApprover ? [draft.secondaryApprover] : []} onChange={people => updateDraft({ secondaryApprover: people[0] ?? null })} token={accessToken} />}
@@ -1002,7 +1045,7 @@ export default function App() {
             </footer>
           </div>
         </> : !selected ? <>
-          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{filtered.length} of {packets.length} checklists</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button onClick={() => void refresh()} disabled={loading}>Refresh</button></div></div>
+          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{filtered.length} of {packets.length} checklists</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button onClick={() => void refresh()} disabled={loading}>Refresh</button></div></div>
           <section className="panel home-filter-panel">
             <div className="filters">
               <label className="field">Search<input value={search} onChange={e => setSearch(e.target.value)} placeholder="Job name or project number" /></label>
@@ -1033,6 +1076,8 @@ export default function App() {
                   <span className="checklist-row-meta">
                     <span className="checklist-row-project"><span className="checklist-meta-label">Project</span> {p.jobNumbers || 'Not specified'}</span>
                     <span className="checklist-row-separator" aria-hidden="true">·</span>
+                    <span>{p.region || 'Unassigned region'}</span>
+                    <span className="checklist-row-separator" aria-hidden="true">·</span>
                     <span>Checklist #{p.id}</span>
                   </span>
                 </span>
@@ -1058,6 +1103,7 @@ export default function App() {
             <section className="panel"><h2>General Information</h2>
               <p><strong>Job Name:</strong> {selected.jobNames}</p>
               <p><strong>Project Number:</strong> {selected.jobNumbers}</p>
+              <p><strong>Region:</strong> {selected.region || 'Not assigned'}</p>
               <p><strong>Status:</strong> {selected.status}</p>
               <p><strong>Created By:</strong> {selected.createdBy || 'Not available'}</p>
               <p><strong>Project Manager:</strong> {selected.projectManager?.displayName || 'Not specified'}</p>
