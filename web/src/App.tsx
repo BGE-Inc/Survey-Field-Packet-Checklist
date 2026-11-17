@@ -484,7 +484,18 @@ export default function App() {
   const fetchData = async (path: string): Promise<{ items?: Packet[] }> => {
     const token = await accessToken();
     const response = await fetch(path, { headers: { Authorization: 'Bearer ' + token } });
-    if (!response.ok) throw new Error('Unable to load survey data from SQL (HTTP ' + response.status + '). Check that the API is running and can access the SQL database.');
+    if (!response.ok) {
+      // ASP.NET Core returns ProblemDetails with a useful "detail" field
+      // for configuration failures (503). Show it rather than masking it.
+      const problem = await response.json().catch(() => null) as {
+        detail?: string; error?: string; title?: string;
+      } | null;
+      const detail = problem?.detail || problem?.error;
+      throw new Error('Unable to load survey data (HTTP ' + response.status + '). ' +
+        (detail || (response.status === 503
+          ? 'The API reported an unavailable dependency or missing configuration. Check its logs.'
+          : 'Check the API and SQL connection.')));
+    }
     return response.json() as Promise<{ items?: Packet[] }>;
   };
   const refresh = async () => {
