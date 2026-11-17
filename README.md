@@ -1,17 +1,56 @@
 # Survey Field Packet Checklist
 
-React + TypeScript frontend (`web/`) and ASP.NET Core API (`api/`).
+React + TypeScript frontend (`web/`) and ASP.NET Core 10 API (`api/`).
 
-The DEV application reads and writes these SharePoint lists:
-- **Survey Field Packet Checklist** (parent records)
-- **Survey Field Packet Phases** (phases, tasks stored as JSON)
-- **Survey Field Packet Task Catalog** (Type/Sub Type options)
+## Data architecture
 
-Phase attachments are staged in the browser while the form is completed. Clicking **Save Checklist** saves the parent and phase records, then uploads each file directly to the **built-in Attachments field of its Survey Field Packet Phases list item**. No document-library folders are created for these user uploads. Future generated PDFs may still use the document library.
+The **only application data tables** are in Azure SQL database `bgeazrpowerappsDB`:
+
+| SQL table | Purpose |
+| --- | --- |
+| `dbo.Survey_FieldPacketChecklists` | Parent checklist, status, project, employee numbers, and auditing |
+| `dbo.Survey_FieldPacketPhases` | Phases linked to the parent by `ParentID`, and survey tasks stored in `Tasks` JSON |
+| `dbo.Survey_FieldPacketTaskCatalog` | Active Survey Type / Sub Type dropdown values |
+
+`ProjectManagerNumber`, `SecondaryApproverNumber`, `CreatedByNumber`, `ModifiedByNumber`, and the JSON array `TechNumbersJson` store **`ukg.Employee.number` values**; names and emails are joined from `ukg.Employee` when reading records. The API identifies the signed-in employee using their Entra email claim, then queries UKG for the matching employee number.
+
+The API saves a checklist and all its phases in **one SQL transaction**. Existing checklists can only be updated while SQL status is `Pending Changes`. Newly submitted checklists start at `Pending Approval`. Approval automation has not been connected yet.
+
+Existing `/api/packets`, `/api/packets/{id}`, `/api/packets/{id}/phases`, `/api/survey-task-options`, `/api/people`, `/api/projects`, and phase attachment routes are retained, but checklist, phase, and catalog data no longer read/write any SharePoint lists.
+
+## SharePoint document library
+
+Phase attachments are stored in a SharePoint **document library**, not list item Attachments.
+
+Required configuration in `api/appsettings.Development.json`:
+
+- `SharePoint:Hostname` = `bge.sharepoint.com`
+- `SharePoint:SitePath` = `sites/DEV`
+- `SharePoint:DocumentLibraryName` = **actual display name of your library** (currently set to `Documents`; change it if your library is named differently)
+- `SharePoint:DocumentFolderName` = `Survey Field Packet Checklist`
+
+The library must have a **Number** column with display name `PhaseID`. Its value is `dbo.Survey_FieldPacketPhases.ID`, the **unique SQL row ID**, *not* the logical `PhaseID` (1, 2, 3...) within a checklist.
+
+Files are stored in folders resembling:
+
+```text
+Documents/
+  Survey Field Packet Checklist/
+    phase-101/
+      <guid>_Boundary.pdf
+    phase-102/
+      <guid>_Notes.docx
+```
+
+After upload, the API sets the document library's `PhaseID` column to the SQL phase row ID and verifies it. Listing/deletion verify the SQL relationship and document metadata. The frontend stages files until **Save Checklist**; its existing retry behavior is preserved if any file operation fails. Files are limited to 25 MB each. Do not delete SQL phases that have associated files until those documents have been cleaned up; deleting a phase row does not automatically delete documents.
+
+**Graph permissions:** Uses the existing Graph app registration (`Graph:ClientId`, `Graph:ClientSecret`, `Graph:TenantId` loaded from Azure Key Vault) with **write access to the DEV SharePoint site/document library**. Unlike the previous list-item attachment design, the API no longer needs the SharePoint REST delegated OBO attachment flow. Graph-created document audit columns show the app identity; the real checklist requester is recorded in SQL as `CreatedByNumber`.
+
+The document library is used for user-uploaded attachments. Generated PDFs and Teams approvals are not implemented yet and can be added using this architecture.
 
 ## Run locally
 
-In Visual Studio Developer PowerShell, from the repository root:
+From the repository root, in one terminal:
 
 ```powershell
 git pull origin feature/sharepoint-phase-reads
@@ -20,7 +59,7 @@ $env:ASPNETCORE_ENVIRONMENT = "Development"
 dotnet run --urls http://localhost:5000
 ```
 
-In a second terminal:
+In another terminal:
 
 ```powershell
 cd web
@@ -28,46 +67,21 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173. The Vite development server proxies `/api` to the ASP.NET backend on port 5000.
+Open http://localhost:5173. Vite proxies `/api` to port 5000.
 
-## Phase attachments (SharePoint list-item attachments)
+## One-time DEV setup and smoke test
 
-Microsoft Graph list-item metadata APIs do not include classic SharePoint list-item attachments. The backend uses SharePoint Online **REST** for attachment listing/upload/removal:
+1. Confirm the three `dbo.Survey_*` SQL tables were created in `bgeazrpowerappsDB` with the agreed columns.
+2. **Populate `dbo.Survey_FieldPacketTaskCatalog`** with the 41 original options. Run the optional idempotent `api/sql/seed-survey-task-catalog.sql` in SSMS. This script will not duplicate existing type/subtype pairs.
+3. Confirm the actual document library name and update `SharePoint:DocumentLibraryName` if it is not `Documents`. Confirm the library `PhaseID` is a Number column.
+4. Verify the existing Graph application has DEV site write access and the existing Azure SQL Key Vault secrets are readable.
+5. Restart the API; open the app, create a test checklist with a Project Manager, Techs, a phase, and an attachment. Verify the SQL rows and SharePoint file metadata `PhaseID` = SQL phase **ID**.
+6. Open the saved checklist and confirm the employee names, saved tasks, attachments, and `Pending Approval` status.
 
-- `GET /_api/web/lists/getbytitle('Survey Field Packet Phases')/items(<SharePoint phase item ID>)/AttachmentFiles`
-- `POST .../AttachmentFiles/add(FileName='<file name>')`
-- `DELETE .../AttachmentFiles('<file name>')`
+**Important:** Switching the API to SQL **does not automatically migrate old SharePoint checklist/phase records or existing SharePoint list-item attachments**. Those old records stay in their original lists until a deliberate migration is carried out. New SQL checklist IDs may differ from the old SharePoint IDs.
 
-The API always resolves the selected checklist's logical `PhaseID` to the correct **SharePoint phase list item ID**, and verifies the phase belongs to that checklist before changing its attachments. The frontend still stages up to 25 MB per file before one Save operation.
+## Configuration and security
 
-**One-time setup is required for SharePoint REST authentication.** Our existing Graph **application** credentials are not valid for SharePoint REST app-only authentication with a client secret. Rather than requiring a new certificate or a new app registration, attachment operations use the signed-in user's delegated SharePoint Online token obtained by on-behalf-of (OBO) exchange:
+The API loads its secrets from `KeyVault:Uri` through `DefaultAzureCredential` (developer login locally, managed identity in Azure). SQL credentials use `bgeazrpowerapps--Username` and `bgeazrpowerapps--Password` in Key Vault. Graph credentials are also stored there. Never commit secrets.
 
-1. In the existing **API app registration** identified by `AzureAd:ClientId`, add **Office 365 SharePoint Online** → **Delegated permissions** → `AllSites.Write`. Obtain consent as required by your tenant policies.
-2. Create an API app client secret and store its **value** in `kv-surveyfieldpkt-dev` as `AzureAd--ClientSecret`. This is separate from the Graph application credential `Graph--ClientSecret`; never commit secrets.
-3. Ensure users have permission to edit the **Survey Field Packet Phases** list in the DEV SharePoint site. The scope alone does not override SharePoint user permissions.
-4. Restart the API. The configured scope in `api/appsettings.Development.json` is `SharePoint:AttachmentDelegatedScope = https://bge.sharepoint.com/AllSites.Write`.
-
-The frontend checks `GET /api/attachments/ready` before creating a new checklist with queued files, and reports a configuration/permission failure before any parent record is created. Files can be selected and previewed even before permissions are configured.
-
-The app does **not** automatically move documents previously uploaded to the document library. If you already tested library uploads, those original files remain in place. This change does not affect the eventual final generated phase PDFs.
-
-## SharePoint identity: Created By / Modified By
-
-**Current default:** The backend uses Microsoft Graph application credentials (`Graph:ClientId`, `Graph:ClientSecret`, `Graph:TenantId`) from Key Vault. Because it acts as an application, SharePoint's native **Created By** and **Modified By** columns display the app identity (for example, **SharePoint App**). These are system-managed audit fields; never patch them to impersonate an employee.
-
-**Optional delegated write mode:** Use Microsoft Entra's **on-behalf-of** (OBO) token exchange to have SharePoint record the actual employee who clicked Save. The API reads can remain app-only. This requires a one-time setup:
-
-1. Open the **API** Entra app registration (the app registered as `AzureAd:ClientId` in `api/appsettings.Development.json`), **not** the SPA registration or the separate Graph application registration.
-2. Give that API registration a Microsoft Graph **delegated** `Sites.Selected` permission and arrange consent in your tenant. Assign the API app registration **write** access to the DEV SharePoint site. The employee must also have their own permission to write to the DEV lists/library. A grant to the separate Graph app registration does not grant the API registration access.
-3. Create a client secret **for the API app registration**. Store the **secret value** (not secret ID) in Key Vault `kv-surveyfieldpkt-dev` as `AzureAd--ClientSecret`. It must be distinct from `Graph--ClientSecret` unless the registrations are actually the same. Never commit credentials.
-4. Set `Graph:WriteAsSignedInUser` to `true` in local configuration or set environment variable `Graph__WriteAsSignedInUser=true`. Restart the API.
-
-When `Graph:WriteAsSignedInUser` is enabled, the backend **requires** a valid delegated Graph token for every write: there is intentionally no fallback to app-only writes (so audit metadata cannot silently revert to **SharePoint App**). App-only reads and SQL project/employee lookup remain unchanged.
-
-**Important:** Enabling delegated writes affects **future** item creation and modifications; it does not retroactively rewrite Created By on existing items. Changing the identity used for writes can also change which user permissions apply. Validate a test save and an attachment upload in DEV before production.
-
-## Configuration
-
-The `api/appsettings.Development.json` file defines non-secret site/SQL settings. The API loads credentials using the configured Azure Key Vault and `DefaultAzureCredential` (Visual Studio login or managed identity). Do not put passwords or Graph secrets in source control.
-
-This project does not yet send native Microsoft Teams Approvals; a status of **Pending Approval** currently represents only the checklist status.
+Entra ID authentication continues to protect API routes. SQL updates enforce `Pending Changes` on the server, not just in React. The current application does not yet implement per-checklist role authorization or native Microsoft Teams Approvals; implement these before production rollout.
