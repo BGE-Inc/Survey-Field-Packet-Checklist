@@ -83,9 +83,6 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         return employeeNumber;
     }
 
-    private static string? PersonNumber(PersonWrite? person) =>
-        string.IsNullOrWhiteSpace(person?.Number) ? null : person.Number.Trim();
-
     private async Task<string> ResolveWritePerson(SqlConnection connection, SqlTransaction transaction, PersonWrite person, CancellationToken ct)
     {
         if (!string.IsNullOrWhiteSpace(person.Number)) return person.Number.Trim();
@@ -185,7 +182,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             WHERE (@ID IS NULL OR ID = @ID)
             ORDER BY ID DESC
             """;
-        cmd.Parameters.Add("@ID", SqlDbType.Int).Value = id.HasValue ? id.Value : DBNull.Value;
+        cmd.Parameters.Add("@ID", SqlDbType.Int).Value = id.HasValue ? (object)id.Value : DBNull.Value;
         var result = new List<StoredPacket>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -426,13 +423,16 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 cmd.Parameters.Add("@Phase", SqlDbType.NVarChar, 255).Value = phase.Phase.Trim();
                 cmd.Parameters.Add("@Tasks", SqlDbType.NVarChar, -1).Value = tasks;
                 cmd.Parameters.Add("@Actor", SqlDbType.NVarChar, 50).Value = actor;
-                cmd.Parameters.Add("@DueDate", SqlDbType.Date).Value =
-                    string.IsNullOrWhiteSpace(phase.DueDate)
-                        ? DBNull.Value
-                        : DateTime.TryParseExact(phase.DueDate, "yyyy-MM-dd",
-                            System.Globalization.CultureInfo.InvariantCulture,
-                            System.Globalization.DateTimeStyles.None, out var date)
-                            ? date : throw new ArgumentException("Phase due dates must be yyyy-MM-dd.");
+                object dueDate = DBNull.Value;
+                if (!string.IsNullOrWhiteSpace(phase.DueDate))
+                {
+                    if (!DateTime.TryParseExact(phase.DueDate, "yyyy-MM-dd",
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out var parsedDate))
+                        throw new ArgumentException("Phase due dates must be yyyy-MM-dd.");
+                    dueDate = parsedDate;
+                }
+                cmd.Parameters.Add("@DueDate", SqlDbType.Date).Value = dueDate;
                 if (exists) cmd.Parameters.Add("@RowID", SqlDbType.Int).Value = phaseRowId;
                 else cmd.Parameters.Add("@PhaseID", SqlDbType.Int).Value = phase.PhaseId;
                 await cmd.ExecuteNonQueryAsync(ct);
