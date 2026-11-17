@@ -825,24 +825,28 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
   overflow:hidden;
   box-shadow:0 2px 6px #24242408;
 }
-.packet-detail .detail-phase-summary{
+.packet-detail button.detail-phase-summary:not(.item){
   display:flex;
   align-items:center;
   gap:12px;
   min-width:0;
+  width:100%;
+  min-height:0;
   padding:13px 14px;
   cursor:pointer;
-  list-style:none;
+  text-align:left;
+  border:0;
+  border-radius:0;
   background:#fcfafc;
+  color:#29202d;
+  font:inherit;
 }
-.packet-detail .detail-phase-summary::-webkit-details-marker{display:none}
-.packet-detail .detail-phase-summary::marker{content:""}
-.packet-detail .detail-phase-summary:hover{background:#f6eff7}
+.packet-detail button.detail-phase-summary:not(.item):hover{background:#f6eff7;color:#29202d}
 .packet-detail .detail-phase-summary:focus-visible{
   outline:2px solid #742774;
   outline-offset:-2px;
 }
-.packet-detail .detail-phase-card[open] .detail-phase-summary{
+.packet-detail .detail-phase-card.is-expanded .detail-phase-summary{
   border-bottom:1px solid #eee8f0;
 }
 .packet-detail .detail-phase-summary-text{
@@ -870,7 +874,7 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
   line-height:1;
   transition:transform .18s ease;
 }
-.packet-detail .detail-phase-card[open] .detail-phase-chevron{
+.packet-detail .detail-phase-card.is-expanded .detail-phase-chevron{
   transform:rotate(180deg);
 }
 .packet-detail .detail-phase-body{
