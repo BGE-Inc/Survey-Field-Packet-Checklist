@@ -5,6 +5,8 @@ import { scopes } from './auth';
 import { mapPacket, mapPhases, type GraphItem } from './sharepoint';
 import type { Packet, Phase } from './types';
 
+type ProjectOption = { projectNumber: string; projectName: string };
+
 export default function App() {
   const { instance, accounts } = useMsal();
   const account = accounts[0];
@@ -12,6 +14,9 @@ export default function App() {
   const [selected, setSelected] = useState<Packet | null>(null);
   const [draft, setDraft] = useState<Packet | null>(null);
   const [saving, setSaving] = useState(false);
+  const [projectQuery, setProjectQuery] = useState('');
+  const [projectOptions, setProjectOptions] = useState<ProjectOption[]>([]);
+  const [projectLookupError, setProjectLookupError] = useState('');
   const [search, setSearch] = useState('');
   const [createdBy, setCreatedBy] = useState('');
   const [projectNumber, setProjectNumber] = useState('');
@@ -55,7 +60,25 @@ export default function App() {
     finally { setLoading(false); }
   };
 
-  const edit = (packet: Packet) => { setDraft(structuredClone(packet)); setError(''); };
+  useEffect(() => {
+    if (!draft || !account) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const token = await accessToken();
+        const response = await fetch('/api/projects?search=' + encodeURIComponent(projectQuery), {
+          headers: { Authorization: 'Bearer ' + token }, signal: controller.signal
+        });
+        if (!response.ok) throw new Error('Project lookup unavailable (HTTP ' + response.status + ')');
+        setProjectOptions(await response.json() as ProjectOption[]);
+        setProjectLookupError('');
+      } catch (e) {
+        if (!controller.signal.aborted) { setProjectOptions([]); setProjectLookupError(e instanceof Error ? e.message : 'Project lookup failed'); }
+      }
+    }, 300);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [draft !== null, projectQuery, account?.homeAccountId]);
+  const edit = (packet: Packet) => { setDraft(structuredClone(packet)); setProjectQuery(packet.jobNumbers); setError(''); };
   const updateDraft = (changes: Partial<Packet>) => setDraft(current => current ? { ...current, ...changes } : null);
   const updatePhase = (phaseId: number, changes: Partial<Phase>) =>
     setDraft(current => current ? { ...current, phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, ...changes } : p) } : null);
@@ -104,7 +127,18 @@ export default function App() {
           <div className="form">
             <section className="panel"><h2>General Information</h2>
               <label className="field">Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
-              <label className="field">Project Number *<input value={draft.jobNumbers} onChange={e => updateDraft({ jobNumbers: e.target.value })}/></label>
+              <label className="field">Find Project<input value={projectQuery} onChange={e => setProjectQuery(e.target.value)} placeholder="Search active project number or name"/></label>
+              {projectLookupError && <p role="alert">{projectLookupError}</p>}
+              <label className="field">Project Number *
+                <select value={draft.jobNumbers} onChange={e => {
+                  const project = projectOptions.find(p => p.projectNumber === e.target.value);
+                  updateDraft({ jobNumbers: e.target.value, ...(project ? { jobNames: project.projectName } : {}) });
+                }}>
+                  <option value="">Select an active project</option>
+                  {draft.jobNumbers && !projectOptions.some(p => p.projectNumber === draft.jobNumbers) && <option value={draft.jobNumbers}>{draft.jobNumbers} (current)</option>}
+                  {projectOptions.map(p => <option key={p.projectNumber} value={p.projectNumber}>{p.projectNumber} — {p.projectName}</option>)}
+                </select>
+              </label>
               <label className="field">Site Access<textarea rows={4} value={draft.siteAccess ?? ''} onChange={e => updateDraft({ siteAccess: e.target.value })}/></label>
               <label className="field">Comments<textarea rows={4} value={draft.comments ?? ''} onChange={e => updateDraft({ comments: e.target.value })}/></label>
             </section>
