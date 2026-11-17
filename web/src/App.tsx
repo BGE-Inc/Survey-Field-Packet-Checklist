@@ -5,6 +5,17 @@ import { scopes } from './auth';
 import { mapPacket, mapPhases, type GraphItem } from './sharepoint';
 import type { Packet, Phase, Person, SurveyTask } from './types';
 
+function checklistStatusTone(status: string) {
+  switch (status.trim().toLowerCase()) {
+    case 'pending changes': return 'changes';
+    case 'pending approval': return 'pending';
+    case 'approved': return 'approved';
+    case 'complete':
+    case 'completed': return 'complete';
+    default: return 'neutral';
+  }
+}
+
 function PeoplePicker({ label, multiple = false, value, onChange, token }: { label: string; multiple?: boolean; value: Person[]; onChange: (people: Person[]) => void; token: () => Promise<string> }) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
@@ -922,10 +933,40 @@ export default function App() {
             </div>
             <div className="toolbar"><button onClick={() => { setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest'); }}>Clear Filters</button></div>
           </section>
-          <div className="list home-gallery" role="region" aria-label="Field packet checklists" tabIndex={0}>{filtered.length === 0 ? <p style={{ padding: 18 }}>{loading ? 'Loading…' : 'No checklists match the filters.'}</p> : filtered.map(p =>
-            <button className="item" key={p.id} onClick={() => void open(p)}>
-              <span><strong>{p.jobNames || '(No job name)'}</strong><small>{p.jobNumbers} · {p.createdBy || 'Unknown requester'} · #{p.id}</small></span><span className="status-badge">{p.status}</span>
-            </button>)}</div>
+          <div className="list home-gallery checklist-gallery" role="region" aria-label="Field packet checklists" tabIndex={0}>{filtered.length === 0 ?
+            <p className="checklist-empty">{loading ? 'Loading…' : 'No checklists match your filters.'}</p> :
+            filtered.map(p => {
+              const canEdit = p.status.trim().toLowerCase() === 'pending changes';
+              return <button type="button" className="item checklist-row" key={p.id}
+                onClick={() => void open(p)}
+                aria-label={(canEdit ? 'Edit' : 'View') + ' checklist ' + p.id +
+                  ', ' + (p.jobNames || 'Untitled checklist') + ', ' + p.status}>
+                <span className="checklist-row-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="5" y="3" width="14" height="18" rx="2"/>
+                    <path d="M9 8h6M9 12h6M9 16h4"/>
+                  </svg>
+                </span>
+                <span className="checklist-row-details">
+                  <span className="checklist-row-title">{p.jobNames || 'Untitled checklist'}</span>
+                  <span className="checklist-row-meta">
+                    <span className="checklist-row-project"><span className="checklist-meta-label">Project</span> {p.jobNumbers || 'Not specified'}</span>
+                    <span className="checklist-row-separator" aria-hidden="true">·</span>
+                    <span>Checklist #{p.id}</span>
+                  </span>
+                </span>
+                <span className="checklist-row-end">
+                  <span className={'checklist-row-status checklist-status-' + checklistStatusTone(p.status)}>
+                    <span className="checklist-status-dot" aria-hidden="true"/>
+                    {p.status || 'Unknown status'}
+                  </span>
+                  <span className="checklist-row-action">{canEdit ? 'Edit checklist' : 'View details'}
+                    <span className="checklist-row-chevron" aria-hidden="true">›</span>
+                  </span>
+                </span>
+              </button>;
+            })}</div>
         </> : <>
           <div className="toolbar editor-heading">
             <button type="button" onClick={() => { openRequest.current++; setSelected(null); setError(''); }}>← Back to checklists</button>
