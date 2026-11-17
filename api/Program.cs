@@ -306,14 +306,18 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
         };
     }
 
-    private async Task<bool> IsSavedPhase(int checklistId, int phaseId, CancellationToken ct)
+    private async Task<int?> SavedPhaseItemId(int checklistId, int phaseId, CancellationToken ct)
     {
-        if (checklistId <= 0 || phaseId <= 0) return false;
+        if (checklistId <= 0 || phaseId <= 0) return null;
         var result = JsonSerializer.SerializeToElement(await ReadPhases(checklistId, ct));
-        return result.GetProperty("items").EnumerateArray().Any(item =>
-            item.TryGetProperty("fields", out var fields) &&
-            fields.TryGetProperty("PhaseID", out var id) &&
-            int.TryParse(id.ToString(), out var n) && n == phaseId);
+        foreach (var item in result.GetProperty("items").EnumerateArray())
+        {
+            if (!item.TryGetProperty("fields", out var fields) ||
+                !fields.TryGetProperty("PhaseID", out var phaseNumber) ||
+                !int.TryParse(phaseNumber.ToString(), out var n) || n != phaseId) continue;
+            if (int.TryParse(item.GetProperty("id").ToString(), out var itemId)) return itemId;
+        }
+        return null;
     }
 
     private async Task<JsonElement?> FindDriveItem(string path, CancellationToken ct)
@@ -324,7 +328,8 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
 
     private async Task<(string SiteId, string FolderId)?> AttachmentFolder(int checklistId, int phaseId, bool create, CancellationToken ct)
     {
-        if (!await IsSavedPhase(checklistId, phaseId, ct))
+        var savedItemId = await SavedPhaseItemId(checklistId, phaseId, ct);
+        if (savedItemId is null)
             throw new ArgumentException("Save this phase before managing attachments.");
         var (siteId, _, _) = await ResolveLists(ct);
         var drive = $"sites/{Uri.EscapeDataString(siteId)}/drive";
@@ -336,7 +341,7 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
         if (!root.TryGetProperty("folder", out _))
             throw new InvalidOperationException("Configured document location is not a folder.");
         var parent = root;
-        foreach (var folderName in new[] { $"Checklist-{checklistId}", $"Phase-{phaseId}" })
+        foreach (var folderName in new[] { $"Checklist-{checklistId}", $"Phase-{savedItemId}" })
         {
             var parentId = parent.GetProperty("id").GetString()
                 ?? throw new InvalidOperationException("Missing document folder ID.");
