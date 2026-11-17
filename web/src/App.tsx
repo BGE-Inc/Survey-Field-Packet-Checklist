@@ -849,7 +849,9 @@ export default function App() {
         {draft ? <>
           <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Cancel</button><h1>{draft.id ? 'Checklist #' + draft.id + ' — Pending Changes' : 'New Field Packet Checklist'}</h1></div>
           <div className="form">
-            <section className="panel"><h2>General Information</h2>
+            <section className="panel general-info-panel">
+              <h2>General Information</h2>
+              <div className="general-info-scroll" role="region" aria-label="General information fields" tabIndex={0}>
               <label className="field">Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
               <fieldset className="project-mode">
                 <legend>Project *</legend>
@@ -869,6 +871,7 @@ export default function App() {
               <PeoplePicker label="Techs *" multiple value={draft.techs ?? []} onChange={people => updateDraft({ techs: people })} token={accessToken} />
               <label className="field">Site Access<textarea rows={4} value={draft.siteAccess ?? ''} onChange={e => updateDraft({ siteAccess: e.target.value })}/></label>
               <label className="field">Comments<textarea rows={4} value={draft.comments ?? ''} onChange={e => updateDraft({ comments: e.target.value })}/></label>
+              </div>
             </section>
             <section className="panel phase-panel">
               <div className="toolbar phase-panel-heading">
