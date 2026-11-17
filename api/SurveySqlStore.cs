@@ -396,6 +396,56 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         return regions;
     }
 
+    // One-time, compare-and-swap claim: only the original requester can
+    // submit a saved Pending Approval checklist. The database marker prevents
+    // duplicate Power Automate requests on double-click/retry or parallel APIs.
+    public async Task<string?> BeginApprovalDispatch(int checklistId, Guid dispatchId, CancellationToken ct)
+    {
+        await using var connection = Connection();
+        await connection.OpenAsync(ct);
+        var requesterNumber = await CurrentEmployeeNumber(connection, null, ct);
+        await using var command = new SqlCommand("""
+            UPDATE dbo.Survey_FieldPacketChecklists WITH (UPDLOCK)
+            SET ApprovalDispatchStatus = N'Starting',
+                ApprovalDispatchId = @DispatchId,
+                ApprovalDispatchStartedAtUtc = SYSUTCDATETIME()
+            OUTPUT INSERTED.Region
+            WHERE ID = @ID AND CreatedByNumber = @Requester
+              AND Status = N'Pending Approval'
+              AND ApprovalDispatchStatus = N'NotStarted'
+            """, connection);
+        command.Parameters.Add("@ID", SqlDbType.Int).Value = checklistId;
+        command.Parameters.Add("@Requester", SqlDbType.NVarChar, 50).Value = requesterNumber;
+        command.Parameters.Add("@DispatchId", SqlDbType.UniqueIdentifier).Value = dispatchId;
+        var region = await command.ExecuteScalarAsync(ct);
+        if (region is null)
+            throw new ChecklistNotEditableException(
+                "Approval has already been requested, is being processed, or this checklist " +
+                "is not a Pending Approval checklist owned by the signed-in employee.");
+        return region is DBNull ? null : region.ToString();
+    }
+
+    public async Task CompleteApprovalDispatch(
+        int checklistId, Guid dispatchId, bool accepted, CancellationToken ct)
+    {
+        await using var connection = Connection();
+        await connection.OpenAsync(ct);
+        await using var command = new SqlCommand("""
+            UPDATE dbo.Survey_FieldPacketChecklists
+            SET ApprovalDispatchStatus = @State
+            WHERE ID = @ID
+              AND ApprovalDispatchId = @DispatchId
+              AND ApprovalDispatchStatus = N'Starting'
+            """, connection);
+        command.Parameters.Add("@State", SqlDbType.NVarChar, 20).Value =
+            accepted ? "Sent" : "NeedsReview";
+        command.Parameters.Add("@ID", SqlDbType.Int).Value = checklistId;
+        command.Parameters.Add("@DispatchId", SqlDbType.UniqueIdentifier).Value = dispatchId;
+        if (await command.ExecuteNonQueryAsync(ct) != 1)
+            throw new InvalidOperationException(
+                "Approval dispatch could not be recorded in SQL; check the checklist's dispatch state.");
+    }
+
     public async Task<object> ReadTaskOptions(CancellationToken ct)
     {
         await using var connection = Connection();
