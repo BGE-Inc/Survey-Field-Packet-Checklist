@@ -31,8 +31,8 @@ builder.Services.AddHttpClient("graph", client =>
     client.Timeout = TimeSpan.FromSeconds(30);
 });
 builder.Services.AddHttpContextAccessor();
-builder.Services.AddScoped<GraphLists>();
-builder.Services.AddScoped<SharePointPhaseAttachments>();
+builder.Services.AddScoped<SurveySqlStore>();
+builder.Services.AddScoped<SurveyDocumentLibrary>();
 builder.Services.AddHttpClient("sharepoint", client => client.Timeout = TimeSpan.FromMinutes(3));
 builder.Services.AddSingleton<ProjectLookup>();
 var app = builder.Build();
@@ -44,73 +44,89 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 var routes = app.MapGroup("/api").RequireAuthorization().RequireScope("access_as_user");
 routes.MapGet("/me", (System.Security.Claims.ClaimsPrincipal user) =>
     Results.Ok(new { name = user.Identity?.Name, authenticated = true }));
-routes.MapGet("/packets", async (GraphLists graph, CancellationToken ct) =>
+routes.MapGet("/packets", async (SurveySqlStore sql, CancellationToken ct) =>
 {
-    try { return Results.Json(await graph.ReadPackets(ct)); }
+    try { return Results.Json(await sql.ReadPackets(ct)); }
+    catch (SqlException) { return Results.Problem("Unable to load survey checklists from SQL.", statusCode: 502); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
-    catch (HttpRequestException ex) { return Results.Problem("SharePoint request failed.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
-routes.MapGet("/packets/{id:int}", async (int id, GraphLists graph, CancellationToken ct) =>
+routes.MapGet("/packets/{id:int}", async (int id, SurveySqlStore sql, CancellationToken ct) =>
 {
-    try { return Results.Json(new { item = await graph.ReadPacketForDisplay(id, ct), users = await graph.ReadSiteUsers(ct) }); }
+    try
+    {
+        var item = await sql.ReadPacket(id, ct);
+        return item is null ? Results.NotFound(new { error = "Checklist not found." }) :
+            Results.Json(new { item });
+    }
+    catch (SqlException) { return Results.Problem("Unable to load checklist from SQL.", statusCode: 502); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
-    catch (HttpRequestException) { return Results.Problem("SharePoint request failed.", statusCode: 502); }
 });
-routes.MapGet("/packets/{id:int}/phases", async (int id, GraphLists graph, CancellationToken ct) =>
+routes.MapGet("/packets/{id:int}/phases", async (int id, SurveySqlStore sql, CancellationToken ct) =>
 {
-    try { return Results.Json(await graph.ReadPhases(id, ct)); }
+    try { return Results.Json(await sql.ReadPhases(id, ct)); }
+    catch (SqlException) { return Results.Problem("Unable to load phases from SQL.", statusCode: 502); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
-    catch (HttpRequestException ex) { return Results.Problem("SharePoint phase request failed.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
-routes.MapGet("/survey-task-options", async (GraphLists graph, CancellationToken ct) =>
+routes.MapGet("/survey-task-options", async (SurveySqlStore sql, CancellationToken ct) =>
 {
-    try { return Results.Ok(await graph.ReadSurveyTaskOptions(ct)); }
+    try { return Results.Ok(await sql.ReadTaskOptions(ct)); }
+    catch (SqlException) { return Results.Problem("Unable to load survey task catalog from SQL.", statusCode: 502); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
-    catch (HttpRequestException ex) { return Results.Problem("Could not load survey type options from DEV SharePoint.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
-routes.MapPost("/packets", async (PacketWrite payload, GraphLists graph, CancellationToken ct) =>
+routes.MapPost("/packets", async (PacketWrite payload, SurveySqlStore sql, CancellationToken ct) =>
 {
-    try { return Results.Json(await graph.SavePacket(null, payload, ct)); }
+    try { return Results.Json(await sql.SavePacket(null, payload, ct)); }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
-    catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the save operation.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+    catch (SqlException) { return Results.Problem("SQL rejected the checklist save.", statusCode: 502); }
 });
-routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload, GraphLists graph, CancellationToken ct) =>
+routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload, SurveySqlStore sql, CancellationToken ct) =>
 {
-    try { return Results.Json(await graph.SavePacket(id, payload, ct)); }
+    try { return Results.Json(await sql.SavePacket(id, payload, ct)); }
     catch (ChecklistNotEditableException ex) { return Results.Conflict(new { error = ex.Message }); }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
-    catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the save operation.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+    catch (SqlException) { return Results.Problem("SQL rejected the checklist save.", statusCode: 502); }
 });
-routes.MapGet("/attachments/ready", async (SharePointPhaseAttachments attachments, CancellationToken ct) =>
+routes.MapGet("/attachments/ready", async (SurveyDocumentLibrary library, CancellationToken ct) =>
 {
-    try { await attachments.CheckReady(ct); return Results.Ok(new { ready = true }); }
+    try { await library.CheckReady(ct); return Results.Ok(new { ready = true }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (HttpRequestException ex) { return Results.Problem(
-        "The signed-in employee cannot access the DEV SharePoint Phases list attachments. Verify SharePoint Online delegated permissions and site access.",
-        statusCode: ex.StatusCode == HttpStatusCode.Forbidden || ex.StatusCode == HttpStatusCode.Unauthorized ? 403 : 502); }
+        "Graph cannot access the configured SharePoint document library. Verify Graph site access and library settings.",
+        statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
-routes.MapGet("/packets/{id:int}/phases/{phaseId:int}/attachments", async (int id, int phaseId, SharePointPhaseAttachments attachments, CancellationToken ct) =>
+routes.MapGet("/packets/{id:int}/phases/{phaseId:int}/attachments",
+    async (int id, int phaseId, SurveyDocumentLibrary library, CancellationToken ct) =>
 {
-    try { return Results.Ok(await attachments.ListAttachments(id, phaseId, ct)); }
+    try { return Results.Ok(await library.ListAttachments(id, phaseId, ct)); }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
-    catch (HttpRequestException ex) { return Results.Problem("Could not list phase attachments.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+    catch (SqlException) { return Results.Problem("Unable to resolve the phase in SQL.", statusCode: 502); }
+    catch (HttpRequestException ex) { return Results.Problem(
+        "Unable to list SharePoint documents.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
-routes.MapPut("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileName}", async (int id, int phaseId, string fileName, HttpRequest request, SharePointPhaseAttachments attachments, CancellationToken ct) =>
+routes.MapPut("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileName}",
+    async (int id, int phaseId, string fileName, HttpRequest request,
+        SurveyDocumentLibrary library, CancellationToken ct) =>
 {
-    try { return Results.Ok(await attachments.UploadAttachment(id, phaseId, fileName, request.Body, request.ContentLength, ct)); }
+    try { return Results.Ok(await library.UploadAttachment(id, phaseId, fileName, request.Body, request.ContentLength, ct)); }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
-    catch (HttpRequestException ex) { return Results.Problem("SharePoint rejected the list-item attachment upload. Verify delegated SharePoint permissions.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+    catch (SqlException) { return Results.Problem("Unable to resolve the phase in SQL.", statusCode: 502); }
+    catch (HttpRequestException ex) { return Results.Problem(
+        "SharePoint document upload failed. Verify Graph write access and the PhaseID library column.",
+        statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
-routes.MapDelete("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileId}", async (int id, int phaseId, string fileId, SharePointPhaseAttachments attachments, CancellationToken ct) =>
+routes.MapDelete("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileId}",
+    async (int id, int phaseId, string fileId, SurveyDocumentLibrary library, CancellationToken ct) =>
 {
-    try { await attachments.DeleteAttachment(id, phaseId, fileId, ct); return Results.NoContent(); }
+    try { await library.DeleteAttachment(id, phaseId, fileId, ct); return Results.NoContent(); }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
-    catch (HttpRequestException ex) { return Results.Problem("Could not delete phase attachment.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+    catch (SqlException) { return Results.Problem("Unable to resolve the phase in SQL.", statusCode: 502); }
+    catch (HttpRequestException ex) { return Results.Problem(
+        "SharePoint document deletion failed.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
 routes.MapGet("/people", async (string? search, ProjectLookup lookup, CancellationToken ct) =>
 {
@@ -131,7 +147,7 @@ sealed class ChecklistNotEditableException(string message) : Exception(message);
 
 record TaskWrite(string Type, string SubType, string Notes);
 record PhaseWrite(int PhaseId, string Phase, string? DueDate, List<TaskWrite>? Tasks);
-record PersonWrite(int Id, string? DisplayName, string? Email);
+record PersonWrite(int Id, string? DisplayName, string? Email, string? Number = null);
 record PacketWrite(string JobNames, string JobNumbers, string? SiteAccess, string? Comments, List<PhaseWrite> Phases,
     PersonWrite? ProjectManager, List<PersonWrite>? Techs, PersonWrite? SecondaryApprover);
 
@@ -968,19 +984,23 @@ sealed class ProjectLookup(IConfiguration config)
         await connection.OpenAsync(ct);
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT DISTINCT TOP (50) LTRIM(RTRIM(email)) AS Email,
+            SELECT DISTINCT TOP (50)
+                CONVERT(NVARCHAR(50), [number]) AS EmployeeNumber,
+                LTRIM(RTRIM(email)) AS Email,
                 LTRIM(RTRIM(fullName)) AS DisplayName
             FROM [ukg].[Employee]
             WHERE employmentStatus = 'A'
+              AND [number] IS NOT NULL
               AND NULLIF(LTRIM(RTRIM(email)), '') IS NOT NULL
               AND NULLIF(LTRIM(RTRIM(fullName)), '') IS NOT NULL
-              AND (fullName LIKE @contains OR email LIKE @contains)
-            ORDER BY DisplayName, Email
+              AND (fullName LIKE @contains OR email LIKE @contains OR
+                   CONVERT(NVARCHAR(50), [number]) LIKE @contains)
+            ORDER BY DisplayName, Email, EmployeeNumber
             """;
         command.Parameters.Add("@contains", System.Data.SqlDbType.NVarChar, 220).Value = "%" + term + "%";
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
-            matches.Add(new { id = 0, email = reader.GetString(0), displayName = reader.GetString(1) });
+            matches.Add(new { id = 0, number = reader.GetString(0), email = reader.GetString(1), displayName = reader.GetString(2) });
         return matches;
     }
 
