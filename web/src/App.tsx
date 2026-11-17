@@ -214,6 +214,41 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
   </div>;
 }
 
+function ReadOnlyPhaseAttachments({ packetId, phaseId, token }: {
+  packetId: number; phaseId: number; token: () => Promise<string>;
+}) {
+  const [files, setFiles] = useState<PhaseFile[]>([]);
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = async () => {
+      try {
+        setState('loading');
+        const auth = await token();
+        if (controller.signal.aborted) return;
+        const response = await fetch('/api/packets/' + packetId + '/phases/' + phaseId + '/attachments', {
+          headers: { Authorization: 'Bearer ' + auth }, signal: controller.signal
+        });
+        if (!response.ok) throw new Error('Attachment load failed');
+        setFiles(await response.json() as PhaseFile[]);
+        setState('ready');
+      } catch {
+        if (!controller.signal.aborted) setState('error');
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, [packetId, phaseId]);
+  return <div className="phase-readonly-attachments">
+    <strong>Attachments</strong>
+    {state === 'loading' ? <span className="muted">Loading attachments…</span> :
+      state === 'error' ? <span role="alert" className="muted">Could not load attachments.</span> :
+      files.length ? files.map(file =>
+        <a key={file.id} href={file.url} target="_blank" rel="noopener noreferrer">{file.name}</a>) :
+        <span className="muted">No attachments</span>}
+  </div>;
+}
+
 function CatalogCombo({ label, value, options, onChange, disabled = false }: {
   label: string; value: string; options: string[]; onChange: (value: string) => void; disabled?: boolean;
 }) {
@@ -418,6 +453,8 @@ export default function App() {
   const [status, setStatus] = useState('');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
   const [loading, setLoading] = useState(false);
+  const [detailLoaded, setDetailLoaded] = useState(false);
+  const openRequest = useRef(0);
   const [error, setError] = useState('');
 
   const accessToken = async () => {
@@ -447,12 +484,48 @@ export default function App() {
   };
   useEffect(() => { if (account) void refresh(); }, [account?.homeAccountId]);
   const open = async (packet: Packet) => {
-    setSelected(packet); setLoading(true); setError('');
+    const requestId = ++openRequest.current;
+    setDetailLoaded(false);
+    setSelected(packet);
+    setLoading(true);
+    setError('');
     try {
-      const data = await fetchData('/api/packets/' + packet.id + '/phases');
-      setSelected({ ...packet, phases: mapPhases(data.items ?? []) });
-    } catch (e) { setError(e instanceof Error ? e.message : 'Unable to load phases.'); }
-    finally { setLoading(false); }
+      // Retrieve fresh status and phases together. The listing can be stale
+      // if an approval decision has changed this checklist since refresh.
+      const token = await accessToken();
+      const [packetResponse, phaseResponse] = await Promise.all([
+        fetch('/api/packets/' + packet.id, {
+          headers: { Authorization: 'Bearer ' + token }
+        }),
+        fetch('/api/packets/' + packet.id + '/phases', {
+          headers: { Authorization: 'Bearer ' + token }
+        })
+      ]);
+      if (!packetResponse.ok || !phaseResponse.ok)
+        throw new Error('Unable to load this checklist or its phases (HTTP ' +
+          (packetResponse.ok ? phaseResponse.status : packetResponse.status) + ').');
+      const currentItem = await packetResponse.json() as GraphItem;
+      const phaseData = await phaseResponse.json() as { items?: GraphItem[] };
+      if (requestId !== openRequest.current) return;
+      const fullPacket: Packet = {
+        ...mapPacket(currentItem),
+        phases: mapPhases(phaseData.items ?? [])
+      };
+      setSelected(fullPacket);
+      setDetailLoaded(true);
+      if (fullPacket.status.trim().toLowerCase() === 'pending changes') {
+        // Pending Changes goes directly to the form. All other statuses are
+        // view-only; there is no separate Edit Checklist button.
+        edit(fullPacket);
+      } else {
+        setDraft(null);
+      }
+    } catch (e) {
+      if (requestId === openRequest.current)
+        setError(e instanceof Error ? e.message : 'Unable to load this checklist.');
+    } finally {
+      if (requestId === openRequest.current) setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -695,7 +768,7 @@ export default function App() {
         {loading && <p role="status">Loading SharePoint data…</p>}
 
         {draft ? <>
-          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { setDraft(null); setStagedAttachments({}); setQueuedFileDeletes({}); }}>← Cancel</button><h1>{draft.id ? 'Edit Checklist #' + draft.id : 'New Field Packet Checklist'}</h1></div>
+          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { setDraft(null); setStagedAttachments({}); setQueuedFileDeletes({}); }}>← Cancel</button><h1>{draft.id ? 'Checklist #' + draft.id + ' — Pending Changes' : 'New Field Packet Checklist'}</h1></div>
           <div className="form">
             <section className="panel"><h2>General Information</h2>
               <label className="field">Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
@@ -803,7 +876,12 @@ export default function App() {
               <span><strong>{p.jobNames || '(No job name)'}</strong><small>{p.jobNumbers} · {p.createdBy || 'Unknown requester'} · #{p.id}</small></span><span className="status-badge">{p.status}</span>
             </button>)}</div>
         </> : <>
-          <div className="toolbar"><button onClick={() => { setSelected(null); setError(''); }}>← Back to checklists</button><h1>Field Packet #{selected.id}</h1><button onClick={() => edit(selected)} disabled={loading}>Edit Checklist</button></div>
+          <div className="toolbar editor-heading">
+            <button type="button" onClick={() => { openRequest.current++; setSelected(null); setError(''); }}>← Back to checklists</button>
+            <h1>Field Packet #{selected.id}</h1>
+            <span className="status-badge">{selected.status}</span>
+            <span className="muted checklist-readonly-note">Read-only · Editing is available only when status is Pending Changes</span>
+          </div>
           <div className="form">
             <section className="panel"><h2>General Information</h2>
               <p><strong>Job Name:</strong> {selected.jobNames}</p>
@@ -813,12 +891,24 @@ export default function App() {
               <p><strong>Site Access:</strong> {selected.siteAccess || 'Not specified'}</p>
               <p><strong>Comments:</strong> {selected.comments || 'None'}</p>
             </section>
-            <section className="panel"><h2>Phases ({selected.phases.length})</h2>
-              {selected.phases.length === 0 && !loading && <p className="muted">No phases have been added to this checklist.</p>}
-              {selected.phases.map((phase, index) => <div className="phase" key={index}>
-                <strong>Phase {phase.phaseId}: {phase.phase || 'Unnamed phase'}</strong>
-                <p>Due Date: {phase.dueDate || 'Not specified'}</p>
-                {phase.tasks.map(task => <p key={task.id}>{task.type} · {task.subType} · {task.notes}</p>)}
+            <section className="panel phase-panel">
+              <h2>Phases ({detailLoaded ? selected.phases.length : '…'})</h2>
+              {!detailLoaded && <p className="muted">Loading saved phases from SharePoint…</p>}
+              {detailLoaded && selected.phases.length === 0 &&
+                <p className="muted">No phases are associated with this checklist.</p>}
+              {detailLoaded && selected.phases.map(phase => <div className="phase phase-card" key={phase.phaseId}>
+                <div className="phase-readonly-heading">
+                  <strong>Phase {phase.phaseId}: {phase.phase || 'Unnamed phase'}</strong>
+                  <span>Due Date: {phase.dueDate || 'Not specified'}</span>
+                </div>
+                <h3>Survey Types</h3>
+                {phase.tasks.length ? <div className="phase-readonly-tasks">
+                  <div className="phase-readonly-task-head"><strong>Type</strong><strong>Sub Type</strong><strong>Notes</strong></div>
+                  {phase.tasks.map(task => <div className="phase-readonly-task" key={task.id}>
+                    <span>{task.type}</span><span>{task.subType || '—'}</span><span>{task.notes || '—'}</span>
+                  </div>)}
+                </div> : <p className="muted">No survey types have been added to this phase.</p>}
+                <ReadOnlyPhaseAttachments packetId={selected.id} phaseId={phase.phaseId} token={accessToken}/>
               </div>)}
             </section>
           </div>
