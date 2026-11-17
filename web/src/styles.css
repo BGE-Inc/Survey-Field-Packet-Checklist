@@ -73,3 +73,11 @@ button.phase-icon-button:not(.item):hover{background:#f3f2f1;color:#323130}
   .phase-task-row .phase-icon-button{grid-column:2;grid-row:1}
   .phase-mobile-label{display:block}
 }
+
+
+.phase-attachment-file{display:flex;align-items:center;gap:12px;padding:8px 10px;background:#faf9f8;border:1px solid #edebe9;border-radius:3px;font-size:13px}
+.phase-attachment-file a{color:#742774;overflow-wrap:anywhere;flex:1}
+.phase-upload-control{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:600;color:#742774;align-self:start}
+.phase-upload-control:hover{text-decoration:underline}
+.phase-upload-control input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
+.phase-upload-control:focus-within{outline:2px solid #0078d4;outline-offset:3px}
