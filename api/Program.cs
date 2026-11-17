@@ -28,6 +28,8 @@ builder.Services.AddHttpClient("graph", client =>
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<SurveySqlStore>();
 builder.Services.AddScoped<SurveyDocumentLibrary>();
+builder.Services.AddScoped<SurveyApprovalWorkflow>();
+builder.Services.AddHttpClient("approvalFlow", client => client.Timeout = TimeSpan.FromSeconds(30));
 builder.Services.AddSingleton<ProjectLookup>();
 var app = builder.Build();
 app.UseDefaultFiles();
@@ -112,6 +114,56 @@ routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload,
     catch (HttpRequestException ex) { return Results.Problem(
         "Unable to verify document-library files before deleting a phase.",
         statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
+// The SPA calls this ONLY after every attachment upload/delete has completed.
+// This endpoint is intentionally separate from SQL CRUD: the initial SQL save
+// must not start an approval before the document-library upload is finished.
+routes.MapPost("/packets/{id:int}/submit", async (
+    int id, SurveySqlStore sql, SurveyApprovalWorkflow workflow,
+    ILogger<SurveyApprovalWorkflow> logger, CancellationToken ct) =>
+{
+    if (id <= 0) return Results.BadRequest(new { error = "Checklist ID is required." });
+    if (!workflow.Enabled)
+        return Results.Ok(new { configured = false, accepted = false,
+            message = "Checklist saved, but Power Automate approval is not yet configured." });
+
+    var dispatchId = Guid.NewGuid();
+    var claimed = false;
+    try
+    {
+        var region = await sql.BeginApprovalDispatch(id, dispatchId, ct);
+        claimed = true;
+        await workflow.TriggerAsync(id, region, dispatchId, ct);
+        await sql.CompleteApprovalDispatch(id, dispatchId, true, CancellationToken.None);
+        return Results.Accepted(value: new { configured = true, accepted = true, dispatchId });
+    }
+    catch (ChecklistNotEditableException ex)
+    {
+        return Results.Conflict(new { error = ex.Message });
+    }
+    catch (Exception ex) when (
+        ex is SqlException or HttpRequestException or InvalidOperationException or
+        Azure.RequestFailedException or Azure.Identity.AuthenticationFailedException or
+        OperationCanceledException)
+    {
+        if (claimed)
+        {
+            // A network failure may occur AFTER the flow accepted the request.
+            // Never automatically retry and risk duplicate Teams approvals.
+            try { await sql.CompleteApprovalDispatch(id, dispatchId, false, CancellationToken.None); }
+            catch (Exception persistError)
+            {
+                logger.LogError(persistError, "Failed to record approval dispatch uncertainty for {ChecklistId}", id);
+            }
+        }
+        logger.LogError(ex, "Approval dispatch failed for checklist {ChecklistId}", id);
+        return Results.Problem(
+            claimed
+                ? "Checklist and files were saved. Approval handoff is unconfirmed; " +
+                  "an administrator must check the flow run history before attempting another dispatch."
+                : "Approval request could not start. Confirm SQL dispatch columns and workflow configuration.",
+            statusCode: 502);
+    }
 });
 routes.MapGet("/attachments/ready", async (SurveyDocumentLibrary library, CancellationToken ct) =>
 {
