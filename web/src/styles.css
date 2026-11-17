@@ -167,3 +167,37 @@ button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
 
 /* DEV-only diagnostics for phase lookups that unexpectedly return zero rows. */
 .phase-lookup-diagnostics{font-size:12px;line-height:1.5;color:#605e5c;background:#f3f2f1;border-left:3px solid #8a8886;padding:10px 12px;overflow-wrap:anywhere}
+
+
+/* Home dashboard: keep the app header, title, and filters fixed in the viewport.
+   Only the checklist gallery scrolls; other routes retain normal page scrolling. */
+.app-header{position:sticky;top:0;z-index:40}
+.page.page-home{
+  height:calc(100dvh - 58px);
+  min-height:0;
+  width:100%;
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+  padding-bottom:28px;
+}
+.page-home .home-toolbar,
+.page-home .home-filter-panel{flex:0 0 auto}
+.page-home .home-filter-panel{margin-top:18px}
+.page-home .home-gallery{
+  flex:1 1 auto;
+  min-height:0;
+  margin:18px 0 16px;
+  overflow-y:auto;
+  overflow-x:hidden;
+  overscroll-behavior-y:contain;
+  scrollbar-gutter:stable;
+  align-content:start;
+}
+.page-home .home-gallery:focus-visible{outline:2px solid #0078d4;outline-offset:2px}
+/* On very narrow/short screens, preserve access to filters and the gallery
+   even when the controls themselves exceed the viewport height. */
+@media(max-width:650px), (max-height:600px){
+  .page.page-home{height:auto;min-height:calc(100dvh - 58px);overflow:visible}
+  .page-home .home-gallery{flex:none;min-height:200px;max-height:55dvh}
+}
