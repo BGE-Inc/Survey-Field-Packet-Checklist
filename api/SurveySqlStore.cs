@@ -267,6 +267,24 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         return id is null ? null : Convert.ToInt32(id);
     }
 
+    public async Task<int[]> RemovedPhaseRowIds(
+        int checklistId, IEnumerable<int> retainedPhaseIds, CancellationToken ct)
+    {
+        var retained = retainedPhaseIds.ToHashSet();
+        await using var connection = Connection();
+        await connection.OpenAsync(ct);
+        await using var cmd = new SqlCommand("""
+            SELECT ID, PhaseID FROM dbo.Survey_FieldPacketPhases
+            WHERE ParentID = @ParentID
+            """, connection);
+        cmd.Parameters.Add("@ParentID", SqlDbType.Int).Value = checklistId;
+        var removed = new List<int>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            if (!retained.Contains(reader.GetInt32(1))) removed.Add(reader.GetInt32(0));
+        return removed.ToArray();
+    }
+
     public async Task<object> ReadTaskOptions(CancellationToken ct)
     {
         await using var connection = Connection();
@@ -420,9 +438,8 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 await cmd.ExecuteNonQueryAsync(ct);
             }
 
-            // Reject deletion of phases with existing attachments until the
-            // corresponding files have been explicitly removed. The client
-            // currently only queues file deletion for phases it retains.
+            // The API preflights removed phases against the document library
+            // before this transaction. Never delete a phase with linked files.
             foreach (var old in oldPhases.Where(phase =>
                          !input.Phases.Any(current => current.PhaseId == phase.Key)))
             {
