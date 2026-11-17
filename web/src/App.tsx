@@ -375,6 +375,11 @@ export default function App() {
   const [selected, setSelected] = useState<Packet | null>(null);
   const [draft, setDraft] = useState<Packet | null>(null);
   const [saving, setSaving] = useState(false);
+  const [stagedAttachments, setStagedAttachments] = useState<PhaseFileQueue>({});
+  const [queuedFileDeletes, setQueuedFileDeletes] = useState<PhaseFileDeletes>({});
+  const [attachmentsRevision, setAttachmentsRevision] = useState(0);
+  const [saveProgress, setSaveProgress] = useState('');
+
   const [differentApprover, setDifferentApprover] = useState(false);
   const [projectQuery, setProjectQuery] = useState('');
   const [projectMode, setProjectMode] = useState<'existing' | 'new'>('existing');
@@ -492,7 +497,40 @@ export default function App() {
       ...current,
       phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, tasks: p.tasks.filter(t => t.id !== taskId) } : p)
     } : null);
-  const edit = (packet: Packet) => { setDifferentApprover(Boolean(packet.secondaryApprover)); setDraft(structuredClone(packet)); setProjectQuery(''); setProjectMode(packet.id ? 'new' : 'existing'); setProjectModeTouched(false); setError(''); };
+  const edit = (packet: Packet) => {
+    setStagedAttachments({});
+    setQueuedFileDeletes({});
+    setAttachmentsRevision(0);
+    setSaveProgress('');
+    setDifferentApprover(Boolean(packet.secondaryApprover));
+    setDraft(structuredClone(packet));
+    setProjectQuery('');
+    setProjectMode(packet.id ? 'new' : 'existing');
+    setProjectModeTouched(false);
+    setError('');
+  };
+  const queueFiles = (phaseId: number, incoming: StagedAttachment[]) => {
+    setStagedAttachments(current => ({ ...current, [phaseId]: [...(current[phaseId] ?? []), ...incoming] }));
+  };
+  const unqueueFile = (phaseId: number, fileId: string) =>
+    setStagedAttachments(current => ({
+      ...current, [phaseId]: (current[phaseId] ?? []).filter(item => item.id !== fileId)
+    }));
+  const toggleFileRemoval = (phaseId: number, fileId: string) =>
+    setQueuedFileDeletes(current => {
+      const previous = current[phaseId] ?? [];
+      return { ...current, [phaseId]: previous.includes(fileId)
+        ? previous.filter(id => id !== fileId) : [...previous, fileId] };
+    });
+  const deletePhase = (phaseId: number) => {
+    setDraft(current => current ? { ...current, phases: current.phases.filter(p => p.phaseId !== phaseId) } : null);
+    setStagedAttachments(current => {
+      const result = { ...current }; delete result[phaseId]; return result;
+    });
+    setQueuedFileDeletes(current => {
+      const result = { ...current }; delete result[phaseId]; return result;
+    });
+  };
   const updateDraft = (changes: Partial<Packet>) => setDraft(current => current ? { ...current, ...changes } : null);
   const updatePhase = (phaseId: number, changes: Partial<Phase>) =>
     setDraft(current => current ? { ...current, phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, ...changes } : p) } : null);
@@ -586,7 +624,7 @@ export default function App() {
                     <input type="date" value={p.dueDate} onChange={e => updatePhase(p.phaseId, { dueDate: e.target.value })}/>
                   </label>
                   <button type="button" className="phase-icon-button" aria-label={'Delete phase ' + p.phaseId}
-                    title="Delete Phase" onClick={() => updateDraft({ phases: draft.phases.filter(x => x.phaseId !== p.phaseId) })}>✕</button>
+                    title="Delete Phase" onClick={() => deletePhase(p.phaseId)}>✕</button>
                 </div>
                 <div className="phase-task-header">
                   <h3>Survey Types</h3>
