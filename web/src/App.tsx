@@ -536,11 +536,30 @@ export default function App() {
     setDraft(current => current ? { ...current, phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, ...changes } : p) } : null);
   const save = async () => {
     if (!draft || saving) return;
-    if (!draft.jobNames.trim() || !draft.jobNumbers.trim()) { setError('Job name and project number are required.'); return; }
-    if (!draft.projectManager || !(draft.techs?.length) || (differentApprover && !draft.secondaryApprover)) { setError('Project Manager, Techs, and any separate Approver are required.'); return; }
-    if (draft.phases.some(p => !p.phase.trim())) { setError('Every phase needs a name.'); return; }
-    if (draft.phases.some(p => p.tasks.some(t => !t.type.trim()))) { setError('Choose or enter a Type for every survey row.'); return; }
-    setSaving(true); setError('');
+    if (!draft.jobNames.trim() || !draft.jobNumbers.trim()) {
+      setError('Job name and project number are required.'); return;
+    }
+    if (!draft.projectManager || !(draft.techs?.length) || (differentApprover && !draft.secondaryApprover)) {
+      setError('Project Manager, Techs, and any separate Approver are required.'); return;
+    }
+    if (draft.phases.some(p => !p.phase.trim())) {
+      setError('Every phase needs a name.'); return;
+    }
+    if (draft.phases.some(p => p.tasks.some(t => !t.type.trim()))) {
+      setError('Choose or enter a Type for every survey row.'); return;
+    }
+    const pendingFiles = draft.phases.flatMap(phase =>
+      (stagedAttachments[phase.phaseId] ?? []).map(item => ({ phaseId: phase.phaseId, ...item })));
+    if (pendingFiles.some(item => !item.file.size || item.file.size > 25 * 1024 * 1024 ||
+      item.file.name.length > 180 || /[\\/:*?"<>|#%]/.test(item.file.name))) {
+      setError('One or more attachments are invalid. Each file must be under 25 MB with an allowed file name.');
+      return;
+    }
+    setSaving(true);
+    setSaveProgress('Saving checklist and phases…');
+    setError('');
+    let savedChecklistId = draft.id;
+    let checklistSaved = false;
     try {
       const token = await accessToken();
       const response = await fetch('/api/packets' + (draft.id ? '/' + draft.id : ''), {
@@ -552,15 +571,88 @@ export default function App() {
           projectManager: draft.projectManager ?? null,
           techs: draft.techs ?? [],
           secondaryApprover: differentApprover ? draft.secondaryApprover ?? null : null,
-          phases: draft.phases.map(p => ({ phaseId: p.phaseId, phase: p.phase, dueDate: p.dueDate || null,
-            tasks: p.tasks.map(t => ({ type: t.type, subType: t.subType, notes: t.notes })) }))
+          phases: draft.phases.map(p => ({
+            phaseId: p.phaseId, phase: p.phase, dueDate: p.dueDate || null,
+            tasks: p.tasks.map(t => ({ type: t.type, subType: t.subType, notes: t.notes }))
+          }))
         })
       });
-      if (!response.ok) throw new Error('SharePoint save failed (HTTP ' + response.status + '). Check API logs.');
-      setDraft(null); setSelected(null);
+      if (!response.ok) {
+        const details = await response.json().catch(() => null) as { error?: string; detail?: string } | null;
+        throw new Error(details?.error || details?.detail ||
+          'Unable to save the checklist to SharePoint (HTTP ' + response.status + ').');
+      }
+      const result = await response.json() as { id?: number; saved?: boolean };
+      if (!result.id || !result.saved) throw new Error('SharePoint did not confirm the saved checklist ID.');
+      savedChecklistId = result.id;
+      checklistSaved = true;
+      // Retain the saved ID immediately. If a file upload fails, retry uses PUT
+      // on this checklist instead of creating a duplicate POST.
+      setDraft(current => current ? { ...current, id: result.id! } : null);
+      setSelected({ ...draft, id: result.id });
+
+      let completed = 0;
+      const total = pendingFiles.length +
+        draft.phases.reduce((n, phase) => n + (queuedFileDeletes[phase.phaseId]?.length ?? 0), 0);
+      for (const item of pendingFiles) {
+        setSaveProgress('Uploading attachments (' + (completed + 1) + ' of ' + total + ')…');
+        const fileResponse = await fetch(
+          '/api/packets/' + savedChecklistId + '/phases/' + item.phaseId +
+          '/attachments/' + encodeURIComponent(item.file.name), {
+            method: 'PUT',
+            headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/octet-stream' },
+            body: item.file
+          }
+        );
+        if (!fileResponse.ok) {
+          const details = await fileResponse.json().catch(() => null) as { error?: string; detail?: string } | null;
+          throw new Error('Could not upload ' + item.file.name + ': ' +
+            (details?.error || details?.detail || 'HTTP ' + fileResponse.status));
+        }
+        // Remove each uploaded file from the queue right away; a later error
+        // should never cause an already-uploaded file to be uploaded again.
+        setStagedAttachments(current => ({
+          ...current, [item.phaseId]: (current[item.phaseId] ?? []).filter(file => file.id !== item.id)
+        }));
+        completed++;
+      }
+
+      for (const phase of draft.phases) {
+        for (const fileId of queuedFileDeletes[phase.phaseId] ?? []) {
+          setSaveProgress('Updating attachments (' + (completed + 1) + ' of ' + total + ')…');
+          const fileResponse = await fetch(
+            '/api/packets/' + savedChecklistId + '/phases/' + phase.phaseId +
+            '/attachments/' + encodeURIComponent(fileId), {
+              method: 'DELETE', headers: { Authorization: 'Bearer ' + token }
+            }
+          );
+          if (!fileResponse.ok)
+            throw new Error('Could not remove a saved phase attachment (HTTP ' + fileResponse.status + ').');
+          setQueuedFileDeletes(current => ({
+            ...current, [phase.phaseId]: (current[phase.phaseId] ?? []).filter(id => id !== fileId)
+          }));
+          completed++;
+        }
+      }
+      setAttachmentsRevision(value => value + 1);
+      setStagedAttachments({});
+      setQueuedFileDeletes({});
+      setDraft(null);
+      setSelected(null);
+      setSaveProgress('');
       await refresh();
-    } catch (e) { setError(e instanceof Error ? e.message : 'Save failed.'); }
-    finally { setSaving(false); }
+    } catch (e) {
+      if (checklistSaved) setAttachmentsRevision(value => value + 1);
+      const message = e instanceof Error ? e.message : 'Unknown save error.';
+      setError(checklistSaved
+        ? 'Checklist #' + savedChecklistId +
+          ' and its phases were saved, but an attachment operation failed. ' +
+          message + ' Your remaining files are still queued. Click Save Checklist to retry.'
+        : message);
+    } finally {
+      setSaving(false);
+      setSaveProgress('');
+    }
   };
   const creators = useMemo(() => [...new Set(packets.map(p => p.createdBy ?? '').filter(Boolean))].sort(), [packets]);
   const projects = useMemo(() => [...new Set(packets.map(p => p.jobNumbers).filter(Boolean))].sort(), [packets]);
@@ -581,7 +673,7 @@ export default function App() {
         {loading && <p role="status">Loading SharePoint data…</p>}
 
         {draft ? <>
-          <div className="toolbar editor-heading"><button type="button" onClick={() => setDraft(null)}>← Cancel</button><h1>{draft.id ? 'Edit Checklist #' + draft.id : 'New Field Packet Checklist'}</h1></div>
+          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { setDraft(null); setStagedAttachments({}); setQueuedFileDeletes({}); }}>← Cancel</button><h1>{draft.id ? 'Edit Checklist #' + draft.id : 'New Field Packet Checklist'}</h1></div>
           <div className="form">
             <section className="panel"><h2>General Information</h2>
               <label className="field">Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
@@ -655,14 +747,17 @@ export default function App() {
                       onClick={() => deleteSurveyTask(p.phaseId, task.id)}>✕</button>
                   </div>)}
                 <PhaseAttachments packetId={draft.id} phaseId={p.phaseId}
-                  enabled={draft.id > 0 && Boolean(selected?.phases.some(previous => previous.phaseId === p.phaseId))}
-                  token={accessToken}/>
+                  canLoad={draft.id > 0 && Boolean(selected?.phases.some(previous => previous.phaseId === p.phaseId))}
+                  staged={stagedAttachments[p.phaseId] ?? []} onStage={queueFiles} onUnstage={unqueueFile}
+                  pendingDeletes={queuedFileDeletes[p.phaseId] ?? []} onToggleDelete={toggleFileRemoval}
+                  saving={saving} token={accessToken} revision={attachmentsRevision}/>
               </div>)}
             </section>
             <footer className="checklist-form-footer">
               <div className="checklist-form-footer-copy">
                 <strong>{draft.id ? 'Save changes' : 'Save new checklist'}</strong>
-                <span>Save the checklist, phases, and survey tasks together. Attachments are uploaded after the first save.</span>
+                <span>Save everything together: checklist details, phases, survey tasks, and queued attachments.</span>
+                {saveProgress && <span className="checklist-form-progress" role="status">{saveProgress}</span>}
                 {error && <span className="checklist-form-footer-error" role="alert">{error}</span>}
               </div>
               <button type="button" className="checklist-save-button" disabled={saving}
