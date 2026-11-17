@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { scopes } from './auth';
@@ -41,6 +41,72 @@ function PeoplePicker({ label, multiple, value, onChange, token }: { label: stri
   </div>;
 }
 type ProjectOption = { projectNumber: string; projectName: string };
+
+type ProjectComboProps = {
+  selected: string;
+  query: string;
+  options: ProjectOption[];
+  loading: boolean;
+  error: string;
+  onQuery: (value: string) => void;
+  onSelect: (value: string) => void;
+};
+function ProjectCombo({ selected, query, options, loading, error, onQuery, onSelect }: ProjectComboProps) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const root = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
+  }, [open]);
+  useEffect(() => { setActive(0); }, [options]);
+  const choose = (project: ProjectOption) => {
+    onSelect(project.projectNumber);
+    onQuery(project.projectNumber);
+    setOpen(false);
+  };
+  const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Escape') { setOpen(false); return; }
+    if (event.key === 'ArrowDown') { event.preventDefault(); setOpen(true); setActive(index => Math.min(index + 1, options.length - 1)); }
+    if (event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); setActive(index => Math.max(index - 1, 0)); }
+    if (event.key === 'Enter' && open && options[active]) { event.preventDefault(); choose(options[active]); }
+  };
+  return <div className="field project-combo" ref={root}>
+    <label htmlFor="project-combo-input">Project Number *</label>
+    <div className="project-combo-control">
+      <input id="project-combo-input" ref={input} type="text" role="combobox"
+        aria-autocomplete="list" aria-expanded={open} aria-controls="project-combo-results"
+        aria-activedescendant={open && options[active] ? 'project-option-' + active : undefined}
+        autoComplete="off"
+        placeholder="Search active projects by number or name"
+        value={open ? query : (selected || query)}
+        onFocus={() => { setOpen(true); }}
+        onChange={event => { onQuery(event.target.value); setOpen(true); }}
+        onKeyDown={onKeyDown}/>
+      <button type="button" className="project-combo-toggle" aria-label="Show project options"
+        onClick={() => { setOpen(v => !v); input.current?.focus(); }}>▾</button>
+    </div>
+    {open && <div className="project-combo-options" id="project-combo-results" role="listbox">
+      {loading ? <div className="project-combo-info">Searching projects…</div>
+        : error ? <div className="project-combo-info" role="alert">{error}</div>
+        : options.length ? options.map((project, index) =>
+          <div role="option" id={'project-option-' + index} aria-selected={selected === project.projectNumber}
+            className={'project-combo-option' + (active === index ? ' active' : '')}
+            key={project.projectNumber}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => choose(project)}>
+            <strong>{project.projectNumber}</strong><span>{project.projectName}</span>
+          </div>)
+        : <div className="project-combo-info">No matching active projects</div>}
+    </div>}
+    {selected && <span className="muted">Selected project: {selected}</span>}
+  </div>;
+}
 
 export default function App() {
   const { instance, accounts } = useMsal();
@@ -175,29 +241,18 @@ export default function App() {
           <div className="form">
             <section className="panel"><h2>General Information</h2>
               <label className="field">Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
-              <fieldset className="field" style={{ border: 0, padding: 0, margin: '12px 0' }}>
+              <fieldset className="project-mode">
                 <legend>Project *</legend>
-                <div className="toolbar" style={{ justifyContent: 'flex-start' }}>
+                <div className="project-mode-options">
                   <label><input type="radio" name="projectMode" checked={projectMode === 'existing'} onChange={() => { setProjectMode('existing'); setProjectModeTouched(true); }} /> Existing Project</label>
                   <label><input type="radio" name="projectMode" checked={projectMode === 'new'} onChange={() => { setProjectMode('new'); setProjectModeTouched(true); }} /> New Project</label>
                 </div>
               </fieldset>
-              {projectMode === 'existing' ? <>
-                <label className="field">Project Search<input value={projectQuery} onChange={e => setProjectQuery(e.target.value)} placeholder="Search active project number or name"/></label>
-                {projectLookupLoading && <p className="muted">Searching projects…</p>}
-                {projectLookupError && <p role="alert">{projectLookupError}</p>}
-                <label className="field">Project Number *
-                  <select value={draft.jobNumbers} onChange={e => {
-                    const project = projectOptions.find(p => p.projectNumber === e.target.value);
-                    updateDraft({ jobNumbers: e.target.value });
-                    if (project) setProjectQuery(project.projectNumber);
-                  }}>
-                    <option value="">Select an active project</option>
-                    {draft.jobNumbers && !projectOptions.some(p => p.projectNumber === draft.jobNumbers) && <option value={draft.jobNumbers}>{draft.jobNumbers} (saved value)</option>}
-                    {projectOptions.map(p => <option key={p.projectNumber} value={p.projectNumber}>{p.projectNumber} — {p.projectName}</option>)}
-                  </select>
-                </label>
-              </> : <label className="field">Project Number *<input value={draft.jobNumbers} onChange={e => updateDraft({ jobNumbers: e.target.value })} placeholder="Enter project number"/></label>}
+              {projectMode === 'existing'
+                ? <ProjectCombo selected={draft.jobNumbers} query={projectQuery} options={projectOptions}
+                    loading={projectLookupLoading} error={projectLookupError}
+                    onQuery={setProjectQuery} onSelect={number => updateDraft({ jobNumbers: number })}/>
+                : <label className="field">Project Number *<input value={draft.jobNumbers} onChange={e => updateDraft({ jobNumbers: e.target.value })} placeholder="Enter project number"/></label>}
               <PeoplePicker label="Project Manager *" value={draft.projectManager ? [draft.projectManager] : []} onChange={people => updateDraft({ projectManager: people[0] ?? null })} token={accessToken} />
               <label><input type="checkbox" checked={differentApprover} onChange={e => { setDifferentApprover(e.target.checked); if (!e.target.checked) updateDraft({ secondaryApprover: null }); }} /> Is the approver different than the project surveyor?</label>
               {differentApprover && <PeoplePicker label="Approver *" value={draft.secondaryApprover ? [draft.secondaryApprover] : []} onChange={people => updateDraft({ secondaryApprover: people[0] ?? null })} token={accessToken} />}
