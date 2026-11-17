@@ -3,8 +3,43 @@ import { useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { scopes } from './auth';
 import { mapPacket, mapPhases, type GraphItem } from './sharepoint';
-import type { Packet, Phase } from './types';
+import type { Packet, Phase, Person } from './types';
 
+function PeoplePicker({ label, multiple, value, onChange, token }: { label: string; multiple?: boolean; value: Person[]; onChange: (people: Person[]) => void; token: () => Promise<string> }) {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<Person[]>([]);
+  const [message, setMessage] = useState('');
+  useEffect(() => {
+    if (query.trim().length < 2) { setResults([]); return; }
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const access = await token();
+        const response = await fetch('/api/people?search=' + encodeURIComponent(query), { headers: { Authorization: 'Bearer ' + access }, signal: controller.signal });
+        if (!response.ok) throw new Error('People search unavailable (HTTP ' + response.status + ')');
+        setResults(await response.json() as Person[]);
+        setMessage('');
+      } catch (error) {
+        if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : 'People search failed');
+      }
+    }, 300);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [query]);
+  return <div className="field">
+    <label>{label}</label>
+    <div className="toolbar" style={{ justifyContent: 'flex-start', flexWrap: 'wrap' }}>
+      {value.map(person => <button key={person.id} type="button" onClick={() => onChange(value.filter(x => x.id !== person.id))}>{person.displayName} ×</button>)}
+    </div>
+    <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search people by name or email" />
+    {message && <p role="alert">{message}</p>}
+    {query.length >= 2 && <div style={{ maxHeight: 180, overflowY: 'auto' }}>
+      {results.filter(p => !value.some(v => v.id === p.id)).map(person =>
+        <button key={person.id} type="button" style={{ display: 'block', width: '100%', textAlign: 'left' }} onClick={() => { onChange(multiple ? [...value, person] : [person]); setQuery(''); setResults([]); }}>
+          {person.displayName} ({person.email})
+        </button>)}
+    </div>}
+  </div>;
+}
 type ProjectOption = { projectNumber: string; projectName: string };
 
 export default function App() {
@@ -14,6 +49,7 @@ export default function App() {
   const [selected, setSelected] = useState<Packet | null>(null);
   const [draft, setDraft] = useState<Packet | null>(null);
   const [saving, setSaving] = useState(false);
+  const [differentApprover, setDifferentApprover] = useState(false);
   const [projectQuery, setProjectQuery] = useState('');
   const [projectMode, setProjectMode] = useState<'existing' | 'new'>('existing');
   const [projectModeTouched, setProjectModeTouched] = useState(false);
@@ -86,13 +122,14 @@ export default function App() {
     if (!draft?.id || projectModeTouched || projectLookupLoading || projectLookupError || !projectOptions.length) return;
     if (projectOptions.some(p => p.projectNumber === draft.jobNumbers)) setProjectMode('existing');
   }, [projectOptions, projectModeTouched, draft?.id, draft?.jobNumbers, projectLookupLoading, projectLookupError]);
-  const edit = (packet: Packet) => { setDraft(structuredClone(packet)); setProjectQuery(packet.jobNumbers); setProjectMode(packet.id ? 'new' : 'existing'); setProjectModeTouched(false); setError(''); };
+  const edit = (packet: Packet) => { setDifferentApprover(Boolean(packet.secondaryApprover)); setDraft(structuredClone(packet)); setProjectQuery(packet.jobNumbers); setProjectMode(packet.id ? 'new' : 'existing'); setProjectModeTouched(false); setError(''); };
   const updateDraft = (changes: Partial<Packet>) => setDraft(current => current ? { ...current, ...changes } : null);
   const updatePhase = (phaseId: number, changes: Partial<Phase>) =>
     setDraft(current => current ? { ...current, phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, ...changes } : p) } : null);
   const save = async () => {
     if (!draft || saving) return;
     if (!draft.jobNames.trim() || !draft.jobNumbers.trim()) { setError('Job name and project number are required.'); return; }
+    if (!draft.projectManager || !(draft.techs?.length) || (differentApprover && !draft.secondaryApprover)) { setError('Project Manager, Techs, and any separate Approver are required.'); return; }
     if (draft.phases.some(p => !p.phase.trim())) { setError('Every phase needs a name.'); return; }
     setSaving(true); setError('');
     try {
@@ -103,6 +140,9 @@ export default function App() {
         body: JSON.stringify({
           jobNames: draft.jobNames, jobNumbers: draft.jobNumbers,
           siteAccess: draft.siteAccess, comments: draft.comments,
+          projectManager: draft.projectManager ?? null,
+          techs: draft.techs ?? [],
+          secondaryApprover: differentApprover ? draft.secondaryApprover ?? null : null,
           phases: draft.phases.map(p => ({ phaseId: p.phaseId, phase: p.phase, dueDate: p.dueDate || null }))
         })
       });
@@ -158,6 +198,10 @@ export default function App() {
                   </select>
                 </label>
               </> : <label className="field">Project Number *<input value={draft.jobNumbers} onChange={e => updateDraft({ jobNumbers: e.target.value })} placeholder="Enter project number"/></label>}
+              <PeoplePicker label="Project Manager *" value={draft.projectManager ? [draft.projectManager] : []} onChange={people => updateDraft({ projectManager: people[0] ?? null })} token={accessToken} />
+              <label><input type="checkbox" checked={differentApprover} onChange={e => { setDifferentApprover(e.target.checked); if (!e.target.checked) updateDraft({ secondaryApprover: null }); }} /> Is the approver different than the project surveyor?</label>
+              {differentApprover && <PeoplePicker label="Approver *" value={draft.secondaryApprover ? [draft.secondaryApprover] : []} onChange={people => updateDraft({ secondaryApprover: people[0] ?? null })} token={accessToken} />}
+              <PeoplePicker label="Techs *" multiple value={draft.techs ?? []} onChange={people => updateDraft({ techs: people })} token={accessToken} />
               <label className="field">Site Access<textarea rows={4} value={draft.siteAccess ?? ''} onChange={e => updateDraft({ siteAccess: e.target.value })}/></label>
               <label className="field">Comments<textarea rows={4} value={draft.comments ?? ''} onChange={e => updateDraft({ comments: e.target.value })}/></label>
             </section>
