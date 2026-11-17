@@ -362,7 +362,9 @@ function CatalogCombo({ label, value, options, onChange, disabled = false }: {
           onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>
           {option}
         </div>)
-        : <div className="picker-info">No matching options</div>}
+        : <div className="picker-info">
+            {options.length ? 'No matching options' : 'No options loaded from SQL. Check the task catalog.'}
+          </div>}
     </div>}
   </div>;
 }
@@ -457,6 +459,7 @@ export default function App() {
   const [projectLookupError, setProjectLookupError] = useState('');
   const [taskOptions, setTaskOptions] = useState<{ types: string[]; subtypes: Record<string, string[]> }>({ types: [], subtypes: {} });
   const [taskOptionsError, setTaskOptionsError] = useState('');
+  const [taskOptionsReload, setTaskOptionsReload] = useState(0);
 
   const [search, setSearch] = useState('');
   const [createdBy, setCreatedBy] = useState('');
@@ -588,9 +591,20 @@ export default function App() {
         const response = await fetch('/api/survey-task-options', {
           headers: { Authorization: 'Bearer ' + token }, signal: controller.signal
         });
-        if (!response.ok) throw new Error('Survey Task Catalog unavailable (HTTP ' + response.status + '). Check the SQL task catalog and backend connection.');
-        setTaskOptions(await response.json() as { types: string[]; subtypes: Record<string, string[]> });
-        setTaskOptionsError('');
+        if (!response.ok) {
+          const problem = await response.json().catch(() => null) as { detail?: string } | null;
+          throw new Error(problem?.detail || 'Survey Task Catalog unavailable (HTTP ' +
+            response.status + '). Check the SQL task catalog and backend connection.');
+        }
+        const catalog = await response.json() as { types?: string[]; subtypes?: Record<string, string[]> };
+        if (controller.signal.aborted) return;
+        setTaskOptions({
+          types: catalog.types ?? [],
+          subtypes: catalog.subtypes ?? {}
+        });
+        setTaskOptionsError(catalog.types?.length ? '' :
+          'No active survey Types/Sub Types exist in dbo.Survey_FieldPacketTaskCatalog. ' +
+          'Run api/sql/seed-survey-task-catalog.sql in SSMS, then select Reload types.');
       } catch (e) {
         if (!controller.signal.aborted) {
           setTaskOptions({ types: [], subtypes: {} });
@@ -600,7 +614,7 @@ export default function App() {
     };
     void loadTaskOptions();
     return () => controller.abort();
-  }, [draft !== null, account?.homeAccountId]);
+  }, [draft !== null, account?.homeAccountId, taskOptionsReload]);
   const addSurveyTask = (phaseId: number) => {
     const task: SurveyTask = { id: crypto.randomUUID(), type: '', subType: '', notes: '' };
     setDraft(current => current ? {
@@ -863,7 +877,12 @@ export default function App() {
                   phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: []
                 }] })}>+ Add Phase</button>
               </div>
-              {taskOptionsError && <p className="muted" role="status">{taskOptionsError}</p>}
+              {taskOptionsError && <div className="phase-file-error" role="alert">
+                {taskOptionsError}
+                <button type="button" onClick={() => setTaskOptionsReload(revision => revision + 1)}>
+                  Reload types
+                </button>
+              </div>}
               {draft.phases.length === 0 && <p className="muted">No phases added. Select Add Phase to begin.</p>}
               {draft.phases.map(p => <div className="phase phase-card" key={p.phaseId}>
                 <div className="phase-top">
