@@ -765,8 +765,8 @@ export default function App() {
       const fileChanges = pendingFiles.length +
         draft.phases.reduce((count, phase) => count + (queuedFileDeletes[phase.phaseId]?.length ?? 0), 0);
       if (fileChanges) {
-        // Fail before creating a parent record if attachment credentials or
-        // Document-library permissions are checked before saving SQL records.
+        // Check document-library access before creating the SQL checklist,
+        // so a permissions error cannot leave a newly saved request stranded.
         setSaveProgress('Checking SharePoint document-library access…');
         const ready = await fetch('/api/attachments/ready', {
           headers: { Authorization: 'Bearer ' + token }
