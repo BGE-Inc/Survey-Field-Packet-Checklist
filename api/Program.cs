@@ -303,28 +303,41 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
 
         // Graph's fieldValueSet uses INTERNAL column names, which may differ
         // from the names displayed in the SharePoint list. Resolve both.
-        string? columnPage = $"{listPath}/columns?$select=name,displayName&$top=200";
-        while (columnPage is not null)
+        // If this application lacks permission to inspect column definitions,
+        // continue using known internal names rather than blocking all reads.
+        try
         {
-            var columns = await Get(columnPage, ct);
-            foreach (var column in columns.GetProperty("value").EnumerateArray())
+            string? columnPage = $"{listPath}/columns?$select=name,displayName&$top=200";
+            while (columnPage is not null)
             {
-                var displayName = column.TryGetProperty("displayName", out var display)
-                    ? display.GetString()?.Trim() : null;
-                var name = column.TryGetProperty("name", out var internalName)
-                    ? internalName.GetString() : null;
-                if (string.IsNullOrWhiteSpace(name)) continue;
-                if (string.Equals(displayName, "ParentID", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(displayName, "Parent ID", StringComparison.OrdinalIgnoreCase))
-                    parentNames.Add(name);
-                if (string.Equals(displayName, "PhaseID", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(displayName, "Phase ID", StringComparison.OrdinalIgnoreCase))
-                    phaseNames.Add(name);
+                var columns = await Get(columnPage, ct);
+                foreach (var column in columns.GetProperty("value").EnumerateArray())
+                {
+                    var displayName = column.TryGetProperty("displayName", out var display)
+                        ? display.GetString()?.Trim() : null;
+                    var name = column.TryGetProperty("name", out var internalName)
+                        ? internalName.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    if (string.Equals(displayName, "ParentID", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(displayName, "Parent ID", StringComparison.OrdinalIgnoreCase))
+                        parentNames.Add(name);
+                    if (string.Equals(displayName, "PhaseID", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(displayName, "Phase ID", StringComparison.OrdinalIgnoreCase))
+                        phaseNames.Add(name);
+                }
+                columnPage = columns.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
+                if (columnPage is not null && !columnPage.StartsWith(
+                        "https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Unexpected Microsoft Graph column pagination URL.");
             }
-            columnPage = columns.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
-            if (columnPage is not null && !columnPage.StartsWith(
-                    "https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Unexpected Microsoft Graph column pagination URL.");
+    
+        }
+        catch (HttpRequestException ex) when (
+            ex.StatusCode == HttpStatusCode.Forbidden ||
+            ex.StatusCode == HttpStatusCode.BadRequest ||
+            ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            // ParentID / PhaseID are the expected internal names for DEV.
         }
 
         var matches = new List<JsonElement>();
@@ -342,7 +355,7 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
                 var itemId = item.GetProperty("id").GetString();
                 var expanded = item.TryGetProperty("fields", out var fields) &&
                     fields.ValueKind == JsonValueKind.Object;
-                var parent = expanded ? SharePointFieldNumber(fields, [.. parentNames]) : null;
+                var parent = expanded ? SharePointFieldNumber(fields, parentNames.ToArray()) : null;
 
                 // If the collection expansion omitted custom values, retrieve
                 // the individual row's fields. Do the same for a matching row
@@ -350,12 +363,12 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
                 var fetchFields = parent is null || (parent == parentId &&
                     (!expanded ||
                      !fields.TryGetProperty("Tasks", out _) ||
-                     SharePointFieldNumber(fields, [.. phaseNames]) is null));
+                     SharePointFieldNumber(fields, phaseNames.ToArray()) is null));
                 var refreshed = false;
                 if (fetchFields && !string.IsNullOrWhiteSpace(itemId))
                 {
                     fields = await Get($"{itemPath}/{Uri.EscapeDataString(itemId)}/fields", ct);
-                    parent = SharePointFieldNumber(fields, [.. parentNames]);
+                    parent = SharePointFieldNumber(fields, parentNames.ToArray());
                     refreshed = true;
                 }
 
