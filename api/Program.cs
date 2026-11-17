@@ -390,7 +390,7 @@ sealed class GraphLists(IConfiguration config, IHttpClientFactory factory,
                 throw new InvalidOperationException("Unexpected Microsoft Graph pagination URL.");
         }
 
-        if (matches.Count == 0 && unmapped.Count > 0)
+        if (matches.Count == 0 && scanned > 0 && unmapped.Count == scanned)
             throw new InvalidOperationException(
                 $"Scanned {scanned} phase list item(s), but at least {unmapped.Count} had " +
                 "no readable ParentID. Verify the Phases list column's internal name.");
