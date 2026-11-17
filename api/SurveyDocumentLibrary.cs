@@ -196,8 +196,12 @@ sealed class SurveyDocumentLibrary(
             Text(root, "id") ?? throw new InvalidOperationException("Document folder ID missing."),
             create, ct); }
         catch (FileNotFoundException) when (!create) { return null; }
-        return new PhaseLocation(rowId.Value, library,
-            Text(phase, "id") ?? throw new InvalidOperationException("Phase folder ID missing."));
+        var phaseFolderId = Text(phase, "id")
+            ?? throw new InvalidOperationException("Phase folder ID missing.");
+        // This writes the library PhaseID on the phase folder itself (which is
+        // what users see in the Documents view), including existing folders.
+        await EnsurePhaseMetadata(library, phaseFolderId, rowId.Value, ct);
+        return new PhaseLocation(rowId.Value, library, phaseFolderId);
     }
 
     private static bool MatchingPhase(JsonElement item, string field, int rowId)
@@ -227,6 +231,47 @@ sealed class SurveyDocumentLibrary(
                 await Task.Delay(250 * (attempt + 1), ct);
             }
         }
+    }
+
+    // Both a phase folder and every file are SharePoint library list items.
+    // Link each to the unique SQL Survey_FieldPacketPhases.ID (not the
+    // per-checklist phase sequence number), using the column's internal name.
+    // This also repairs older phase folders created before this metadata was
+    // written to folders.
+    private async Task EnsurePhaseMetadata(
+        Library library, string driveItemId, int sqlPhaseRowId, CancellationToken ct)
+    {
+        var listItem = await FileListItem(library, driveItemId, ct);
+        if (MatchingPhase(listItem, library.PhaseColumn, sqlPhaseRowId))
+            return;
+
+        // Do not accidentally reassign documents belonging to a different
+        // SQL phase. A populated but mismatched PhaseID is a data error.
+        if (listItem.TryGetProperty("fields", out var fields) &&
+            fields.ValueKind == JsonValueKind.Object &&
+            fields.TryGetProperty(library.PhaseColumn, out var existing) &&
+            existing.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) &&
+            !string.IsNullOrWhiteSpace(existing.ToString()))
+            throw new InvalidOperationException(
+                $"SharePoint item is already linked to a different PhaseID. Expected {sqlPhaseRowId}.");
+
+        var listItemId = Text(listItem, "id")
+            ?? throw new InvalidOperationException("Document-library item ID missing.");
+        var patchPath =
+            $"sites/{Uri.EscapeDataString(library.SiteId)}/lists/{Uri.EscapeDataString(library.ListId)}" +
+            $"/items/{Uri.EscapeDataString(listItemId)}/fields";
+        await Json(HttpMethod.Patch, patchPath,
+            new Dictionary<string, object> { [library.PhaseColumn] = sqlPhaseRowId }, ct);
+
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var verified = await FileListItem(library, driveItemId, ct);
+            if (MatchingPhase(verified, library.PhaseColumn, sqlPhaseRowId))
+                return;
+            if (attempt < 3) await Task.Delay(250 * (attempt + 1), ct);
+        }
+        throw new InvalidOperationException(
+            $"SharePoint document-library PhaseID could not be verified for SQL phase {sqlPhaseRowId}.");
     }
 
     private async Task<List<StoredFile>> ListForLocation(PhaseLocation location, CancellationToken ct)
@@ -338,27 +383,7 @@ sealed class SurveyDocumentLibrary(
             ?? throw new InvalidOperationException("SharePoint did not return the uploaded file ID.");
         try
         {
-            var listItem = await FileListItem(location.Library, driveItemId, ct);
-            var listItemId = Text(listItem, "id")
-                ?? throw new InvalidOperationException("Uploaded file has no SharePoint list item ID.");
-            var patchPath =
-                $"sites/{Uri.EscapeDataString(location.Library.SiteId)}/lists/{Uri.EscapeDataString(location.Library.ListId)}" +
-                $"/items/{Uri.EscapeDataString(listItemId)}/fields";
-            await Json(HttpMethod.Patch, patchPath,
-                new Dictionary<string, object> { [location.Library.PhaseColumn] = location.RowId }, ct);
-            var verifiedPhase = false;
-            for (var attempt = 0; attempt < 4; attempt++)
-            {
-                var verified = await FileListItem(location.Library, driveItemId, ct);
-                if (MatchingPhase(verified, location.Library.PhaseColumn, location.RowId))
-                {
-                    verifiedPhase = true;
-                    break;
-                }
-                if (attempt < 3) await Task.Delay(250 * (attempt + 1), ct);
-            }
-            if (!verifiedPhase)
-                throw new InvalidOperationException("Uploaded file's PhaseID could not be verified.");
+            await EnsurePhaseMetadata(location.Library, driveItemId, location.RowId, ct);
         }
         catch
         {
