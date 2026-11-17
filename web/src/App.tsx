@@ -813,7 +813,7 @@ export default function App() {
 
   return <>
     <header className="app-header"><div className="brand"><span className="brand-mark">▦</span><span>Survey Field Packet Checklist</span></div><span>{account?.username ?? 'Microsoft sign-in required'}</span></header>
-    <main className="page">
+    <main className={account && !draft && !selected ? 'page page-home' : 'page'}>
       {!account ? <section className="panel"><h1>Survey Field Packet Checklist</h1><p>Sign in to view checklists from the DEV SharePoint lists.</p><button onClick={() => void instance.loginRedirect({ scopes })}>Sign in with Microsoft</button></section> : <>
         {error && <p role="alert" style={{ color: '#b42318' }}>{error}</p>}
         {loading && <p role="status">Loading SharePoint data…</p>}
@@ -911,8 +911,8 @@ export default function App() {
             </footer>
           </div>
         </> : !selected ? <>
-          <div className="toolbar"><div><h1>Field Packet Checklists</h1><p>{filtered.length} of {packets.length} checklists</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button onClick={() => void refresh()} disabled={loading}>Refresh</button></div></div>
-          <section className="panel" style={{ marginTop: 18 }}>
+          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{filtered.length} of {packets.length} checklists</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button onClick={() => void refresh()} disabled={loading}>Refresh</button></div></div>
+          <section className="panel home-filter-panel">
             <div className="filters">
               <label className="field">Search<input value={search} onChange={e => setSearch(e.target.value)} placeholder="Job name or project number" /></label>
               <label className="field">Created By<select value={createdBy} onChange={e => setCreatedBy(e.target.value)}><option value="">All requesters</option>{creators.map(v => <option key={v}>{v}</option>)}</select></label>
@@ -922,7 +922,7 @@ export default function App() {
             </div>
             <div className="toolbar"><button onClick={() => { setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest'); }}>Clear Filters</button></div>
           </section>
-          <div className="list">{filtered.length === 0 ? <p style={{ padding: 18 }}>{loading ? 'Loading…' : 'No checklists match the filters.'}</p> : filtered.map(p =>
+          <div className="list home-gallery" role="region" aria-label="Field packet checklists" tabIndex={0}>{filtered.length === 0 ? <p style={{ padding: 18 }}>{loading ? 'Loading…' : 'No checklists match the filters.'}</p> : filtered.map(p =>
             <button className="item" key={p.id} onClick={() => void open(p)}>
               <span><strong>{p.jobNames || '(No job name)'}</strong><small>{p.jobNumbers} · {p.createdBy || 'Unknown requester'} · #{p.id}</small></span><span className="status-badge">{p.status}</span>
             </button>)}</div>
