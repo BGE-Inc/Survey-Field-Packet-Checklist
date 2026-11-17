@@ -3,13 +3,15 @@ import { useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { scopes } from './auth';
 import { mapPacket, mapPhases, type GraphItem } from './sharepoint';
-import type { Packet } from './types';
+import type { Packet, Phase } from './types';
 
 export default function App() {
   const { instance, accounts } = useMsal();
   const account = accounts[0];
   const [packets, setPackets] = useState<Packet[]>([]);
   const [selected, setSelected] = useState<Packet | null>(null);
+  const [draft, setDraft] = useState<Packet | null>(null);
+  const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
   const [createdBy, setCreatedBy] = useState('');
   const [projectNumber, setProjectNumber] = useState('');
@@ -52,6 +54,33 @@ export default function App() {
     } catch (e) { setError(e instanceof Error ? e.message : 'Unable to load phases.'); }
     finally { setLoading(false); }
   };
+
+  const edit = (packet: Packet) => { setDraft(structuredClone(packet)); setError(''); };
+  const updateDraft = (changes: Partial<Packet>) => setDraft(current => current ? { ...current, ...changes } : null);
+  const updatePhase = (phaseId: number, changes: Partial<Phase>) =>
+    setDraft(current => current ? { ...current, phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, ...changes } : p) } : null);
+  const save = async () => {
+    if (!draft || saving) return;
+    if (!draft.jobNames.trim() || !draft.jobNumbers.trim()) { setError('Job name and project number are required.'); return; }
+    if (draft.phases.some(p => !p.phase.trim())) { setError('Every phase needs a name.'); return; }
+    setSaving(true); setError('');
+    try {
+      const token = await accessToken();
+      const response = await fetch('/api/packets' + (draft.id ? '/' + draft.id : ''), {
+        method: draft.id ? 'PUT' : 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jobNames: draft.jobNames, jobNumbers: draft.jobNumbers,
+          siteAccess: draft.siteAccess, comments: draft.comments,
+          phases: draft.phases.map(p => ({ phaseId: p.phaseId, phase: p.phase, dueDate: p.dueDate || null }))
+        })
+      });
+      if (!response.ok) throw new Error('SharePoint save failed (HTTP ' + response.status + '). Check API logs.');
+      setDraft(null); setSelected(null);
+      await refresh();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Save failed.'); }
+    finally { setSaving(false); }
+  };
   const creators = useMemo(() => [...new Set(packets.map(p => p.createdBy ?? '').filter(Boolean))].sort(), [packets]);
   const projects = useMemo(() => [...new Set(packets.map(p => p.jobNumbers).filter(Boolean))].sort(), [packets]);
   const statuses = useMemo(() => [...new Set(packets.map(p => p.status).filter(Boolean))].sort(), [packets]);
@@ -69,8 +98,28 @@ export default function App() {
       {!account ? <section className="panel"><h1>Survey Field Packet Checklist</h1><p>Sign in to view checklists from the DEV SharePoint lists.</p><button onClick={() => void instance.loginRedirect({ scopes })}>Sign in with Microsoft</button></section> : <>
         {error && <p role="alert" style={{ color: '#b42318' }}>{error}</p>}
         {loading && <p role="status">Loading SharePoint data…</p>}
-        {!selected ? <>
-          <div className="toolbar"><div><h1>Field Packet Checklists</h1><p>{filtered.length} of {packets.length} checklists</p></div><button onClick={() => void refresh()} disabled={loading}>Refresh</button></div>
+
+        {draft ? <>
+          <div className="toolbar"><button onClick={() => setDraft(null)}>← Cancel</button><h1>{draft.id ? 'Edit Checklist #' + draft.id : 'New Field Packet Checklist'}</h1></div>
+          <div className="form">
+            <section className="panel"><h2>General Information</h2>
+              <label className="field">Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
+              <label className="field">Project Number *<input value={draft.jobNumbers} onChange={e => updateDraft({ jobNumbers: e.target.value })}/></label>
+              <label className="field">Site Access<textarea rows={4} value={draft.siteAccess ?? ''} onChange={e => updateDraft({ siteAccess: e.target.value })}/></label>
+              <label className="field">Comments<textarea rows={4} value={draft.comments ?? ''} onChange={e => updateDraft({ comments: e.target.value })}/></label>
+            </section>
+            <section className="panel"><div className="toolbar"><h2>Phases</h2><button onClick={() => updateDraft({ phases: [...draft.phases, { phaseId: Math.max(0, ...draft.phases.map(p => p.phaseId)) + 1, phase: '', dueDate: '', tasks: [] }] })}>+ Add Phase</button></div>
+              {draft.phases.map(p => <div className="phase" key={p.phaseId}>
+                <div className="toolbar"><strong>Phase {p.phaseId}</strong><button onClick={() => updateDraft({ phases: draft.phases.filter(x => x.phaseId !== p.phaseId) })}>Delete Phase</button></div>
+                <label className="field">Phase Name *<input value={p.phase} onChange={e => updatePhase(p.phaseId, { phase: e.target.value })}/></label>
+                <label className="field">Due Date<input type="date" value={p.dueDate} onChange={e => updatePhase(p.phaseId, { dueDate: e.target.value })}/></label>
+              </div>)}
+              <p className="muted">Survey type rows, phase attachments, and PDF generation are not connected yet.</p>
+              <button disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : 'Save to SharePoint'}</button>
+            </section>
+          </div>
+        </> : !selected ? <>
+          <div className="toolbar"><div><h1>Field Packet Checklists</h1><p>{filtered.length} of {packets.length} checklists</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', status: 'Pending Approval', phases: [] })}>+ New Checklist</button><button onClick={() => void refresh()} disabled={loading}>Refresh</button></div></div>
           <section className="panel" style={{ marginTop: 18 }}>
             <div className="filters">
               <label className="field">Search<input value={search} onChange={e => setSearch(e.target.value)} placeholder="Job name or project number" /></label>
@@ -86,7 +135,7 @@ export default function App() {
               <span><strong>{p.jobNames || '(No job name)'}</strong><small>{p.jobNumbers} · {p.createdBy || 'Unknown requester'} · #{p.id}</small></span><span className="status-badge">{p.status}</span>
             </button>)}</div>
         </> : <>
-          <div className="toolbar"><button onClick={() => { setSelected(null); setError(''); }}>← Back to checklists</button><h1>Field Packet #{selected.id}</h1></div>
+          <div className="toolbar"><button onClick={() => { setSelected(null); setError(''); }}>← Back to checklists</button><h1>Field Packet #{selected.id}</h1><button onClick={() => edit(selected)} disabled={loading}>Edit Checklist</button></div>
           <div className="form">
             <section className="panel"><h2>General Information</h2>
               <p><strong>Job Name:</strong> {selected.jobNames}</p>
