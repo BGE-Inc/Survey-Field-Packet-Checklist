@@ -187,7 +187,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
       const removed = pendingDeletes.includes(file.id);
       return <div key={file.id} className={'phase-attachment-file' + (removed ? ' phase-attachment-removed' : '')}>
         <a href={file.url} target="_blank" rel="noopener noreferrer">{file.name}</a>
-        <span className="muted">{sizeLabel(file.size)}</span>
+        {file.size > 0 && <span className="muted">{sizeLabel(file.size)}</span>}
         {removed && <span className="phase-file-status">Remove on save</span>}
         <button type="button" className="phase-file-action" disabled={saving}
           aria-label={removed ? 'Undo removal of ' + file.name : 'Remove ' + file.name}
