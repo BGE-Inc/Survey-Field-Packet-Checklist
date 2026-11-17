@@ -81,3 +81,32 @@ button.phase-icon-button:not(.item):hover{background:#f3f2f1;color:#323130}
 .phase-upload-control:hover{text-decoration:underline}
 .phase-upload-control input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
 .phase-upload-control:focus-within{outline:2px solid #0078d4;outline-offset:3px}
+
+
+/* Survey catalog controls: same selected-chip treatment as project and people fields */
+.catalog-combo{position:relative;min-width:0}
+.catalog-combo .catalog-control{min-height:41px;min-width:0;padding-left:5px;gap:4px}
+.catalog-combo .catalog-control input{min-width:46px;flex:1 1 56px}
+.catalog-chip{max-width:100%;min-width:0}
+.catalog-chip span{min-width:0;text-overflow:ellipsis}
+.catalog-disabled{background:#f5f5f5;cursor:not-allowed;opacity:.65}
+.catalog-disabled input{cursor:not-allowed}
+.catalog-options{max-height:280px}
+.catalog-option{display:block;white-space:normal;overflow-wrap:anywhere;line-height:1.4}
+.picker-option[aria-selected="true"]{background:#f1e5f1;color:#562052;box-shadow:inset 3px 0 #742774}
+.phase-task-input{min-width:0}
+.phase-task-input .catalog-combo{width:100%}
+
+/* One clear save action below both panels, rather than inside Phases */
+.editor-heading{justify-content:flex-start;align-items:center;gap:18px}
+.editor-heading h1{margin:0}
+.checklist-form-footer{grid-column:1 / -1;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:18px;padding:18px 22px;background:#fff;border:1px solid #e1dfdd;border-radius:4px;margin-bottom:24px}
+.checklist-form-footer-copy{display:grid;gap:5px;max-width:720px}
+.checklist-form-footer-copy strong{font-size:15px;color:#242424}
+.checklist-form-footer-copy span{font-size:13px;color:#605e5c;line-height:1.45}
+button.checklist-save-button:not(.item){min-width:184px;min-height:42px;padding:10px 22px;font-size:14px}
+@media(max-width:700px){
+  .checklist-form-footer{padding:16px}
+  button.checklist-save-button:not(.item){width:100%}
+  .editor-heading{align-items:flex-start}
+}
