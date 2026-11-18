@@ -18,10 +18,36 @@ else if (builder.Environment.IsDevelopment())
     throw new InvalidOperationException("KeyVault:Uri is required in development configuration.");
 }
 
+// Azure App Service settings (ProjectSql__Server and ProjectSql__Database)
+// must take precedence over appsettings and even Key Vault configuration.
+// ASP.NET Core maps double underscores in environment variables to colons.
+builder.Configuration.AddEnvironmentVariables();
+
+// A deployed API must receive its SQL destination from its App Service slot
+// settings, not silently fall back to an appsettings.*.json database. Local
+// development retains the Development JSON defaults for easy debugging.
+var isAzureAppService = !string.IsNullOrWhiteSpace(
+    Environment.GetEnvironmentVariable("WEBSITE_SITE_NAME"));
+if (isAzureAppService)
+{
+    foreach (var name in new[] { "ProjectSql__Server", "ProjectSql__Database" })
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name)))
+            throw new InvalidOperationException(
+                $"Azure App Service requires the '{name}' app setting. " +
+                "Configure it on the current deployment slot before starting the API.");
+    }
+}
+
 // Environment isolation: startup must never silently connect DEV to the
 // production survey database (or production to DEV). ProjectSql is shared
 // by checklist storage, employee/project searches, and region lookups.
+var sqlServer = builder.Configuration["ProjectSql:Server"];
 var sqlDatabase = builder.Configuration["ProjectSql:Database"];
+if (string.IsNullOrWhiteSpace(sqlServer) || string.IsNullOrWhiteSpace(sqlDatabase))
+    throw new InvalidOperationException(
+        "SQL target is missing. Set ProjectSql__Server and ProjectSql__Database " +
+        "in the App Service environment variables (or local Development configuration).");
 if (builder.Environment.IsDevelopment() &&
     !string.Equals(sqlDatabase, "bgeazrpowerappsDBDev", StringComparison.OrdinalIgnoreCase))
     throw new InvalidOperationException(
@@ -47,6 +73,9 @@ builder.Services.AddScoped<SurveyApprovalWorkflow>();
 builder.Services.AddHttpClient("approvalFlow", client => client.Timeout = TimeSpan.FromSeconds(30));
 builder.Services.AddSingleton<ProjectLookup>();
 var app = builder.Build();
+app.Logger.LogInformation(
+    "Survey SQL configured for {SqlServer}/{SqlDatabase} in {Environment}",
+    sqlServer, sqlDatabase, app.Environment.EnvironmentName);
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseAuthentication();
