@@ -87,7 +87,19 @@ The document library is used for user-uploaded attachments. Generated PDFs and T
 
 ## DEV/PROD database configuration
 
-Keep the API code identical. Set the Azure App Service environment variable `ProjectSql__Database` to `bgeazrpowerappsDBDev` on DEV and `bgeazrpowerappsDB` on PROD. Use the same `ProjectSql__Server=bgeazrpowerapps.database.windows.net` in both environments. Set `ASPNETCORE_ENVIRONMENT=Development` on DEV and `Production` on PROD. Azure App Service settings override `appsettings.*.json`; the API fails startup if a Development process points at the production database or vice versa. Local development defaults to DEV in `api/appsettings.Development.json`.
+Keep the API code identical. Set these **Azure App Service > Environment variables > App settings** separately on your DEV and PROD apps (or deployment slots):
+
+| App setting | DEV | PROD |
+| --- | --- | --- |
+| `ProjectSql__Server` | `bgeazrpowerapps.database.windows.net` | `bgeazrpowerapps.database.windows.net` |
+| `ProjectSql__Database` | `bgeazrpowerappsDBDev` | `bgeazrpowerappsDB` |
+| `ASPNETCORE_ENVIRONMENT` | `Development` | `Production` |
+
+**The API reads these environment variables automatically** through `IConfiguration["ProjectSql:Server"]` and `IConfiguration["ProjectSql:Database"]`. Double underscores become colons. The API explicitly reloads environment variables after Key Vault to give App Service values highest precedence, then logs the selected SQL server/database at startup (never credentials). When hosted in Azure App Service, it **requires both SQL app settings**; it will not fall back silently to the values in JSON. It also refuses to start if Development points to the production DB or Production points to the DEV DB.
+
+Local Visual Studio / `dotnet run` development continues to use the DEV fallback from `api/appsettings.Development.json` when no environment overrides exist. The production JSON file deliberately leaves the database destination blank; configure the production App Service app settings before deploying. **The server and database settings are not secrets**, but SQL username/password stay in Key Vault. Changing an App Service environment variable normally restarts the app; restart the local API manually.
+
+To verify, check the API startup logs for `Survey SQL configured for <server>/<database> in <Environment>` and test `/api/packets`. Do not test with production user data in DEV.
 
 **Power Automate:** Define a **Text** environment variable `SurveySqlDatabase` in the solution and use it in the SQL connector's **Database** field using **Enter custom value** / Dynamic content. Set its current value to `bgeazrpowerappsDBDev` in the DEV environment and to `bgeazrpowerappsDB` on importing the solution into PROD. Each environment should have its own SQL connection reference and permissions. Updating an environment variable directly may require resaving or turning the flow off/on before the new value is used. The databases must independently contain the survey tables and reference datasets (or supported DEV reference views); the variable does not clone data.
 
