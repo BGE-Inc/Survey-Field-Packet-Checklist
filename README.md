@@ -110,9 +110,12 @@ From the repository root, in one terminal:
 ```powershell
 git pull origin feature/sharepoint-phase-reads
 cd api
-$env:ASPNETCORE_ENVIRONMENT = "Development"
 dotnet run --urls http://localhost:5000
 ```
+
+The checked-in `api/Properties/launchSettings.json` automatically sets `ASPNETCORE_ENVIRONMENT=Development` for local `dotnet run` and Visual Studio. This uses `bgeazrpowerappsDBDev`. The launch profile does **not** affect Azure App Service. You can also set `$env:ASPNETCORE_ENVIRONMENT = "Development"` explicitly to override an inherited terminal setting.
+
+If Vite displays HTTP 500 for **all** API lookups, first open `http://localhost:5000/health`. If that endpoint does not return `{"status":"ok"}`, the API is not listening: inspect the `dotnet run` terminal for a startup error. Only if `/health` succeeds should you troubleshoot SQL. Run `api/sql/check-dev-database.sql` (read-only) in SSMS against `bgeazrpowerappsDBDev` to verify the three Survey tables, the `ukg.Employee`, `ldw.DimProjectHeader` and `vp.OrgMapping` reference objects, and SQL login permissions. Missing reference objects or denied access will prevent dropdowns from loading.
 
 In another terminal:
 
