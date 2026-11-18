@@ -1,7 +1,7 @@
 -- One-time DEV migration for safe, idempotent approval dispatch.
--- Run in bgeazrpowerappsDB before enabling the HTTP-triggered approval flow.
+-- Run in bgeazrpowerappsDBDev before enabling the HTTP-triggered approval flow.
 -- Adds columns to the existing parent table; creates no tables or indexes.
-USE [bgeazrpowerappsDB];
+USE [bgeazrpowerappsDBDev];
 GO
 
 IF COL_LENGTH('dbo.Survey_FieldPacketChecklists', 'ApprovalDispatchStatus') IS NULL
