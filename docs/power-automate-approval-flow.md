@@ -10,7 +10,7 @@ The frontend then calls POST /api/packets/{id}/submit. The authenticated C# API 
 
 ## One-time SQL setup
 
-Execute **api/sql/add-approval-dispatch-columns.sql** in **bgeazrpowerappsDB**. This adds ApprovalDispatchStatus, ApprovalDispatchId, and ApprovalDispatchStartedAtUtc to the existing dbo.Survey_FieldPacketChecklists table; it adds no new tables or indexes.
+Execute **api/sql/add-approval-dispatch-columns.sql** in **bgeazrpowerappsDBDev**. This adds ApprovalDispatchStatus, ApprovalDispatchId, and ApprovalDispatchStartedAtUtc to the existing dbo.Survey_FieldPacketChecklists table; it adds no new tables or indexes.
 
 Allowed dispatch states:
 - NotStarted: no approval request has been sent (default).
@@ -19,6 +19,12 @@ Allowed dispatch states:
 - NeedsReview: request handoff may have succeeded despite a timeout/error. Check flow runs before manually resetting.
 
 A CAS update requires Status = Pending Approval, ApprovalDispatchStatus = NotStarted, and CreatedByNumber matching the authenticated API request's employee number. This blocks normal duplicate submissions.
+
+## Environment configuration
+
+Keep the same flow definition in DEV and PROD. In the Power Platform Solution, create a **Text environment variable** called `SurveySqlDatabase` (no hardcoded default required). Set its current value to `bgeazrpowerappsDBDev` in DEV, and specify `bgeazrpowerappsDB` when importing into PROD. Use the variable in **every SQL connector action's Database field**. Configure each environment's SQL connection reference separately. If an environment variable is changed directly, resave or turn the flow off/on to refresh it.
+
+The App Service API uses `ProjectSql__Database` (`bgeazrpowerappsDBDev` DEV, `bgeazrpowerappsDB` PROD). Both databases must have the required survey and lookup objects and permissions; environment variables do not provision schemas or data. Use separate Power Automate HTTP flows, SharePoint locations, and Key Vault secrets by environment.
 
 ## Create the flow
 
@@ -41,7 +47,7 @@ A CAS update requires Status = Pending Approval, ApprovalDispatchStatus = NotSta
 5. Add a **Condition** asserting `eventType` equals `ChecklistSubmitted`. If not, terminate the run. The C# code sends only this event.
 6. Add **SQL Server – Get row (V2)** using:
    - Server: `bgeazrpowerapps.database.windows.net`
-   - Database: `bgeazrpowerappsDB`
+   - Database: **Power Platform solution environment variable `SurveySqlDatabase`** (Text): DEV current value `bgeazrpowerappsDBDev`; PROD current value `bgeazrpowerappsDB`. In the Database selector choose **Enter custom value**, then insert the environment variable.
    - Table: `dbo.Survey_FieldPacketChecklists`
    - Row ID: `checklistId` from the trigger.
 7. Check that SQL `ApprovalDispatchId` equals the trigger `dispatchId` and that the checklist's Status is `Pending Approval`. A very fast flow may run while ApprovalDispatchStatus is `Starting`; after the API receives the 202 response it becomes `Sent`. Both are normal.
