@@ -4,7 +4,7 @@ React + TypeScript frontend (`web/`) and ASP.NET Core 10 API (`api/`).
 
 ## Data architecture
 
-The **only application data tables** are in Azure SQL database `bgeazrpowerappsDB`:
+The **only application data tables** are in Azure SQL. The DEV API uses `bgeazrpowerappsDBDev`, while production uses `bgeazrpowerappsDB` on the same Azure SQL server:
 
 | SQL table | Purpose |
 | --- | --- |
@@ -85,6 +85,12 @@ The frontend stages files until **Save Checklist**, and its retry behavior is pr
 
 The document library is used for user-uploaded attachments. Generated PDFs and Teams approvals are not implemented yet and can be added using this architecture.
 
+## DEV/PROD database configuration
+
+Keep the API code identical. Set the Azure App Service environment variable `ProjectSql__Database` to `bgeazrpowerappsDBDev` on DEV and `bgeazrpowerappsDB` on PROD. Use the same `ProjectSql__Server=bgeazrpowerapps.database.windows.net` in both environments. Set `ASPNETCORE_ENVIRONMENT=Development` on DEV and `Production` on PROD. Azure App Service settings override `appsettings.*.json`; the API fails startup if a Development process points at the production database or vice versa. Local development defaults to DEV in `api/appsettings.Development.json`.
+
+**Power Automate:** Define a **Text** environment variable `SurveySqlDatabase` in the solution and use it in the SQL connector's **Database** field using **Enter custom value** / Dynamic content. Set its current value to `bgeazrpowerappsDBDev` in the DEV environment and to `bgeazrpowerappsDB` on importing the solution into PROD. Each environment should have its own SQL connection reference and permissions. Updating an environment variable directly may require resaving or turning the flow off/on before the new value is used. The databases must independently contain the survey tables and reference datasets (or supported DEV reference views); the variable does not clone data.
+
 ## Run locally
 
 From the repository root, in one terminal:
@@ -108,7 +114,7 @@ Open http://localhost:5173. Vite proxies `/api` to port 5000.
 
 ## One-time DEV setup and smoke test
 
-1. Confirm the three `dbo.Survey_*` SQL tables were created in `bgeazrpowerappsDB` with the agreed columns.
+1. Confirm the three `dbo.Survey_*` tables were created in `bgeazrpowerappsDBDev` with the agreed columns. Run `api/sql/check-dev-database.sql` to validate tables, lookup objects, and access.
 2. **Populate `dbo.Survey_FieldPacketTaskCatalog`** with the 41 original options. Run the optional idempotent `api/sql/seed-survey-task-catalog.sql` in SSMS. This script will not duplicate existing type/subtype pairs.
 3. Confirm the actual document library name and update `SharePoint:DocumentLibraryName` if it is not `Documents`. Confirm the library `PhaseID` is a Number column.
 4. Verify the existing Graph application has DEV site write access and the existing Azure SQL Key Vault secrets are readable.
