@@ -17,6 +17,21 @@ else if (builder.Environment.IsDevelopment())
 {
     throw new InvalidOperationException("KeyVault:Uri is required in development configuration.");
 }
+
+// Environment isolation: startup must never silently connect DEV to the
+// production survey database (or production to DEV). ProjectSql is shared
+// by checklist storage, employee/project searches, and region lookups.
+var sqlDatabase = builder.Configuration["ProjectSql:Database"];
+if (builder.Environment.IsDevelopment() &&
+    !string.Equals(sqlDatabase, "bgeazrpowerappsDBDev", StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException(
+        "The Development environment must use ProjectSql:Database=bgeazrpowerappsDBDev.");
+if (builder.Environment.IsProduction() &&
+    !string.Equals(sqlDatabase, "bgeazrpowerappsDB", StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException(
+        "The Production environment must use ProjectSql:Database=bgeazrpowerappsDB. " +
+        "Set ASPNETCORE_ENVIRONMENT=Development on DEV deployments.");
+
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
 builder.Services.AddAuthorization();
