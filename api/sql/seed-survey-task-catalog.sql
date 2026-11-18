@@ -1,8 +1,8 @@
 -- Optional one-time, idempotent seed of the 41 original DEV survey task choices.
--- Execute in bgeazrpowerappsDB after creating dbo.Survey_FieldPacketTaskCatalog.
+-- Execute in bgeazrpowerappsDBDev after creating dbo.Survey_FieldPacketTaskCatalog.
 -- Existing matching (SurveyType, SurveySubType) rows are preserved.
 
-USE [bgeazrpowerappsDB];
+USE [bgeazrpowerappsDBDev];
 GO
 
 WITH SourceData (SurveyType, SurveySubType, IsActive) AS (
