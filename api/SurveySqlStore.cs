@@ -17,7 +17,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             Password = Required("bgeazrpowerapps:Password"),
             Encrypt = true,
             TrustServerCertificate = false,
-            ConnectTimeout = 15
+            ConnectTimeout = Math.Clamp(config.GetValue<int?>("ProjectSql:ConnectTimeoutSeconds") ?? 15, 5, 120)
         };
         return new SqlConnection(builder.ConnectionString);
     }
