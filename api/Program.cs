@@ -282,7 +282,7 @@ sealed class ProjectLookup(IConfiguration config)
             InitialCatalog = config["ProjectSql:Database"] ?? throw new InvalidOperationException("SQL database missing."),
             UserID = config["bgeazrpowerapps:Username"] ?? throw new InvalidOperationException("SQL username missing."),
             Password = config["bgeazrpowerapps:Password"] ?? throw new InvalidOperationException("SQL password missing."),
-            Encrypt = true, TrustServerCertificate = false, ConnectTimeout = 15
+            Encrypt = true, TrustServerCertificate = false, ConnectTimeout = Math.Clamp(config.GetValue<int?>("ProjectSql:ConnectTimeoutSeconds") ?? 15, 5, 120)
         };
         var matches = new List<object>();
         await using var connection = new SqlConnection(connectionInfo.ConnectionString);
@@ -324,7 +324,7 @@ sealed class ProjectLookup(IConfiguration config)
             Password = password,
             Encrypt = true,
             TrustServerCertificate = false,
-            ConnectTimeout = 15
+            ConnectTimeout = Math.Clamp(config.GetValue<int?>("ProjectSql:ConnectTimeoutSeconds") ?? 15, 5, 120)
         };
         var projects = new List<object>();
         await using var connection = new SqlConnection(builder.ConnectionString);
