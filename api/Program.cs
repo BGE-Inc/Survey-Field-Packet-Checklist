@@ -217,9 +217,10 @@ routes.MapGet("/packets/{id:int}/phases/{phaseId:int}/attachments",
 });
 routes.MapPut("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileName}",
     async (int id, int phaseId, string fileName, HttpRequest request,
-        SurveyDocumentLibrary library, CancellationToken ct) =>
+        SurveyDocumentLibrary library, SurveySqlStore sql, CancellationToken ct) =>
 {
-    try { return Results.Ok(await library.UploadAttachment(id, phaseId, fileName, request.Body, request.ContentLength, ct)); }
+    try { return Results.Ok(await sql.WithDocumentMutation(id,
+        token => library.UploadAttachment(id, phaseId, fileName, request.Body, request.ContentLength, token), ct)); }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (SqlException) { return Results.Problem("Unable to resolve the phase in SQL.", statusCode: 502); }
@@ -228,9 +229,17 @@ routes.MapPut("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileName}",
         statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
 routes.MapDelete("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileId}",
-    async (int id, int phaseId, string fileId, SurveyDocumentLibrary library, CancellationToken ct) =>
+    async (int id, int phaseId, string fileId, SurveyDocumentLibrary library, SurveySqlStore sql, CancellationToken ct) =>
 {
-    try { await library.DeleteAttachment(id, phaseId, fileId, ct); return Results.NoContent(); }
+    try
+    {
+        await sql.WithDocumentMutation(id, async token =>
+        {
+            await library.DeleteAttachment(id, phaseId, fileId, token);
+            return true;
+        }, ct);
+        return Results.NoContent();
+    }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (SqlException) { return Results.Problem("Unable to resolve the phase in SQL.", statusCode: 502); }
