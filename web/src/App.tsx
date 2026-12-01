@@ -819,18 +819,22 @@ export default function App() {
   const deletePhase = (phaseId: number) => {
     const phase = draft?.phases.find(item => item.phaseId === phaseId);
     if (!phase) return;
-    const isSaved = selected?.phases.some(item => item.phaseId === phaseId);
+    const isSaved = Boolean(selected?.phases.some(item => item.phaseId === phaseId));
     const count = attachmentCounts[phaseId];
+    const stagedCount = stagedAttachments[phaseId]?.length ?? 0;
     const savedCount = count === undefined ? undefined :
-      count - (stagedAttachments[phaseId]?.length ?? 0) + (queuedFileDeletes[phaseId]?.length ?? 0);
-    if (isSaved && savedCount !== undefined && savedCount > 0) {
-      setError('Remove the saved attachments from "' + (phase.phase || 'Untitled phase') +
-        '" and select Save Changes before deleting this phase.');
-      setCollapsedPhaseIds(draft!.phases.filter(item => item.phaseId !== phaseId).map(item => item.phaseId));
-      return;
-    }
-    const warning = isSaved ? ' If this phase has saved attachments, remove them and use Save Changes before deleting the phase.' : '';
-    if (!window.confirm('Delete "' + (phase.phase.trim() || 'Untitled phase') + '" and its survey tasks? Queued files for this phase will be discarded.' + warning)) return;
+      count - stagedCount + (queuedFileDeletes[phaseId]?.length ?? 0);
+    const attachmentSummary = savedCount === undefined
+      ? 'All saved SharePoint attachments for this phase'
+      : savedCount + (savedCount === 1 ? ' saved SharePoint attachment' : ' saved SharePoint attachments');
+    const message = 'Delete "' + (phase.phase.trim() || 'Untitled phase') + '"?\n\n' +
+      phase.tasks.length + (phase.tasks.length === 1 ? ' survey task' : ' survey tasks') +
+      (isSaved ? '\n' + attachmentSummary : '') +
+      (stagedCount ? '\n' + stagedCount + ' queued file(s) will be discarded.' : '') +
+      (isSaved ? '\n\nThe phase and its saved attachments will be removed only when you save or resubmit. Cancel the checklist before saving to keep them.' :
+        '\n\nThis phase has not been saved. No stored records or files will be deleted.');
+    if (!window.confirm(message)) return;
+    setError('');
     setCollapsedPhaseIds(ids => ids.filter(id => id !== phaseId));
     setDraft(current => current ? { ...current, phases: current.phases.filter(p => p.phaseId !== phaseId) } : null);
     setStagedAttachments(current => {
@@ -882,7 +886,10 @@ export default function App() {
     setSaving(true);
     setSaveProgress('Saving checklist and phases…');
     setError('');
+    const removedPhaseIds = selected?.id === draft.id ? selected.phases
+      .filter(phase => !draft.phases.some(current => current.phaseId === phase.phaseId)).map(phase => phase.phaseId) : [];
     const payloadJson = JSON.stringify({
+      removedPhaseIds,
       jobNames: draft.jobNames, jobNumbers: draft.jobNumbers, region: draft.region,
       siteAccess: draft.siteAccess, comments: draft.comments,
       projectManager: draft.projectManager ?? null,
@@ -906,7 +913,7 @@ export default function App() {
     let checklistSaved = completingInitialUpload;
     try {
       const token = await accessToken();
-      const fileChanges = pendingFiles.length +
+      const fileChanges = removedPhaseIds.length + pendingFiles.length +
         draft.phases.reduce((count, phase) => count + (queuedFileDeletes[phase.phaseId]?.length ?? 0), 0);
       if (fileChanges) {
         // Check document-library access before creating the SQL checklist,
@@ -923,6 +930,7 @@ export default function App() {
         }
       }
       if (!completingInitialUpload) {
+        if (removedPhaseIds.length) setSaveProgress('Removing deleted phases and their SharePoint attachments…');
         const response = await fetch('/api/packets' + (draft.id ? '/' + draft.id : ''), {
           method: draft.id ? 'PUT' : 'POST',
           headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
@@ -1249,6 +1257,8 @@ export default function App() {
               <div className="checklist-form-footer-copy">
                 <strong>{draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Resubmit for approval' : 'Submit for approval'}</strong>
                 <span>{draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save your corrections and send the checklist back to the approver, or save without submitting.' : 'Save the checklist, phases and attachments, then send it for approval.'}</span>
+                {selected?.id === draft.id && selected.phases.some(phase => !draft.phases.some(current => current.phaseId === phase.phaseId)) &&
+                  <span className="phase-deletion-notice">Removed phases and their saved attachments will be deleted when you save or resubmit.</span>}
                 {saveProgress && <span className="checklist-form-progress" role="status">{saveProgress}</span>}
                 {error && <span className="checklist-form-footer-error" role="alert">{error}</span>}
               </div>
