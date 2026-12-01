@@ -1083,3 +1083,5 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
 .page-editor button.checklist-save-secondary:not(.item){background:#fff;color:#742774;border-color:#742774;padding:9px 15px;white-space:nowrap}
 .page-editor button.checklist-save-secondary:not(.item):hover{background:#f2e9f4}
 @media(max-width:700px){.page-editor .checklist-footer-actions{width:100%;justify-content:stretch}.page-editor .checklist-footer-actions button{flex:1}}
+
+.page-editor .checklist-form-footer-copy .phase-deletion-notice{color:#835b00;font-weight:600}
