@@ -689,8 +689,12 @@ export default function App() {
         });
         if (!response.ok) return;
         const options = await response.json() as ProjectOption[];
-        if (!controller.signal.aborted && options.some(option => option.projectNumber === number)) {
+        if (controller.signal.aborted) return;
+        if (options.some(option => option.projectNumber === number)) {
+          projectNumbersByMode.current = { existing: number, new: '' };
           setProjectMode('existing');
+        } else {
+          projectNumbersByMode.current = { existing: '', new: number };
         }
       } catch { /* Preserve the saved number even when lookup is unavailable. */ }
     })();
@@ -816,6 +820,15 @@ export default function App() {
     const phase = draft?.phases.find(item => item.phaseId === phaseId);
     if (!phase) return;
     const isSaved = selected?.phases.some(item => item.phaseId === phaseId);
+    const count = attachmentCounts[phaseId];
+    const savedCount = count === undefined ? undefined :
+      count - (stagedAttachments[phaseId]?.length ?? 0) + (queuedFileDeletes[phaseId]?.length ?? 0);
+    if (isSaved && savedCount !== undefined && savedCount > 0) {
+      setError('Remove the saved attachments from "' + (phase.phase || 'Untitled phase') +
+        '" and select Save Changes before deleting this phase.');
+      setCollapsedPhaseIds(draft!.phases.filter(item => item.phaseId !== phaseId).map(item => item.phaseId));
+      return;
+    }
     const warning = isSaved ? ' If this phase has saved attachments, remove them and use Save Changes before deleting the phase.' : '';
     if (!window.confirm('Delete "' + (phase.phase.trim() || 'Untitled phase') + '" and its survey tasks? Queued files for this phase will be discarded.' + warning)) return;
     setCollapsedPhaseIds(ids => ids.filter(id => id !== phaseId));
@@ -1242,7 +1255,7 @@ export default function App() {
               <div className="checklist-footer-actions">
                 {draft.id > 0 && draft.status.trim().toLowerCase() === 'pending changes' && <button type="button" className="checklist-save-secondary" disabled={saving} onClick={() => void save(false)}>Save Changes</button>}
               <button type="button" className="checklist-save-button" disabled={saving}
-                onClick={() => void save()}>{saving ? 'Submitting…' : draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Resubmit for Approval' : 'Submit for Approval'}</button>
+                onClick={() => void save()}>{saving ? 'Processing…' : draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Resubmit for Approval' : 'Submit for Approval'}</button>
               </div>
             </footer>
           </div>
