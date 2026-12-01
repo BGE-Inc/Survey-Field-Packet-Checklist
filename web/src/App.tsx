@@ -672,7 +672,7 @@ export default function App() {
     } : null);
   const edit = (packet: Packet) => {
     setApprovalNotice('');
-    setCollapsedPhaseIds([]);
+    setCollapsedPhaseIds(packet.phases.slice(1).map(phase => phase.phaseId));
     newlyCreatedChecklistId.current = null;
     newlyCreatedPayload.current = null;
     setStagedAttachments({});
@@ -931,6 +931,10 @@ export default function App() {
             <section className="panel general-info-panel">
               <h2>General Information</h2>
               <div className="general-info-scroll" role="region" aria-label="General information fields" tabIndex={0}>
+              {draft.id > 0 && draft.status.trim().toLowerCase() === 'pending changes' && <section className="approver-feedback" aria-labelledby="approver-feedback-heading">
+                <h3 id="approver-feedback-heading">Approver Comments</h3>
+                <p>{draft.approverComments?.trim() || 'No comments provided by the approver.'}</p>
+              </section>}
               <label className="field">Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
               <fieldset className="project-mode">
                 <legend>Project *</legend>
@@ -1020,7 +1024,7 @@ export default function App() {
                     aria-expanded={!collapsedPhaseIds.includes(p.phaseId)}
                     aria-controls={'phase-content-' + p.phaseId}
                     onClick={() => setCollapsedPhaseIds(ids => ids.includes(p.phaseId)
-                      ? ids.filter(id => id !== p.phaseId) : [...ids, p.phaseId])}>
+                      ? draft.phases.filter(phase => phase.phaseId !== p.phaseId).map(phase => phase.phaseId) : [...ids, p.phaseId])}>
                     <span className="phase-card-name">{p.phase.trim() || 'Untitled phase'}</span>
                     <span className="phase-card-summary">
                       {p.tasks.length} {p.tasks.length === 1 ? 'survey task' : 'survey tasks'}
@@ -1032,7 +1036,7 @@ export default function App() {
                       aria-label={collapsedPhaseIds.includes(p.phaseId) ? 'Expand phase ' + p.phaseId : 'Collapse phase ' + p.phaseId}
                       aria-expanded={!collapsedPhaseIds.includes(p.phaseId)}
                       onClick={() => setCollapsedPhaseIds(ids => ids.includes(p.phaseId)
-                        ? ids.filter(id => id !== p.phaseId) : [...ids, p.phaseId])}>
+                        ? draft.phases.filter(phase => phase.phaseId !== p.phaseId).map(phase => phase.phaseId) : [...ids, p.phaseId])}>
                       <span aria-hidden="true">{collapsedPhaseIds.includes(p.phaseId) ? '▾' : '▴'}</span>
                     </button>
                     <button type="button" className="phase-card-delete"
@@ -1055,12 +1059,12 @@ export default function App() {
                     <div className="phase-task-header">
                       <div className="phase-task-title">
                         <h3>Survey tasks</h3>
-                        <span>{p.tasks.length ? p.tasks.length + ' added' : 'Define the work for this phase'}</span>
+                        
                       </div>
                       <button type="button" onClick={() => addSurveyTask(p.phaseId)}>+ Add task</button>
                     </div>
                     {p.tasks.length > 0 && <div className="phase-task-columns" aria-hidden="true">
-                      <span>Type</span><span>Sub type</span><span>Notes</span><span></span>
+                      <span>Type</span><span>Sub type</span><span></span>
                     </div>}
                     {p.tasks.length === 0
                       ? <div className="phase-task-empty">
