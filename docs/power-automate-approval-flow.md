@@ -94,4 +94,14 @@ Before retrying an earlier `NeedsReview` checklist, check Power Automate's trigg
 
 Reject a DEV checklist through Teams, confirm Pending Changes and saved approver comments, edit the checklist and select Resubmit for Approval. Verify all attachment changes finish first, then the same checklist ID moves to Pending Approval with a fresh dispatch ID and a new Teams approval. Verify duplicate POST requests and NeedsReview states are blocked. The flow must continue checking the current dispatch ID and status before processing each approval; avoid overwriting a later dispatch with an old run. The original requester must perform resubmission.
 
-Pending Changes also offers Save Changes without dispatching another approval. To delete a saved phase with attachments, first remove its attachments and use Save Changes; reopen the checklist, delete the phase, then resubmit. This preserves the existing server-side document-orphan protection.
+Pending Changes also offers Save Changes without dispatching another approval.
+
+### Staged phase deletion
+
+Click X on a phase and confirm. The client removes it from the draft, discards its unuploaded files, and sends explicit removed phase IDs only when the user saves or resubmits. Cancelling before saving leaves SQL and SharePoint unchanged. The original requester may delete saved phases; at least one named phase must remain.
+
+On save, the API validates the checklist and takes SQL locks. It identifies the actual SQL phase row IDs, removes only documents with matching PhaseID metadata from the configured SharePoint folder (including verified legacy folder files), verifies no matching documents remain, and deletes the phase rows and their embedded survey tasks. Empty legacy phase folders are cleaned up; unverified contents block deletion. The shared document folder is never deleted. Approval handoff occurs only after successful SQL save and remaining attachment operations.
+
+SQL rolls back if document cleanup fails; SharePoint and SQL do not share a transaction, so files already deleted may remain in the SharePoint recycle bin. Retrying the save removes any remaining matching documents. Cancelling after a failed or interrupted save cannot restore files already deleted. An administrator can review/recover files via the SharePoint recycle bin subject to retention policies. 
+
+DEV test cases: cancel before save; delete with Save Changes; delete with Resubmit for Approval; retain another phase's files; reject deletion of the last phase; simulate a Graph failure and retry; verify the original requester's authorization and stale unconfirmed phase deletion rejection.
