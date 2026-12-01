@@ -660,8 +660,8 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
 }
 .page-editor .general-project-region-row{
   display:grid;
-  grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);
-  gap:12px;
+  grid-template-columns:minmax(0,1fr);
+  gap:10px;
   align-items:start;
   min-width:0;
 }
