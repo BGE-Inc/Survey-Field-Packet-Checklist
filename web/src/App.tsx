@@ -1069,7 +1069,6 @@ export default function App() {
                           <span>No tasks yet. Select <strong>Add task</strong> to get started.</span>
                         </div>
                       : p.tasks.map((task, taskIndex) => <div className="phase-task-row" key={task.id}>
-                    <div className="phase-task-card-heading">Task {taskIndex + 1}</div>
                     <div className="phase-task-input">
                       <CatalogCombo label="Type" value={task.type}
                         options={task.type && !taskOptions.types.includes(task.type)
