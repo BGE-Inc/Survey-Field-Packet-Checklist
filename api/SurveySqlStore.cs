@@ -355,22 +355,24 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         return id is null ? null : Convert.ToInt32(id);
     }
 
-    public async Task<int[]> RemovedPhaseRowIds(
-        int checklistId, IEnumerable<int> retainedPhaseIds, CancellationToken ct)
+    // Serialize app-driven attachment writes with checklist saves and approval
+    // claims using the same SQL parent row lock, including across API instances.
+    public async Task<T> WithDocumentMutation<T>(int checklistId,
+        Func<CancellationToken, Task<T>> action, CancellationToken ct)
     {
-        var retained = retainedPhaseIds.ToHashSet();
         await using var connection = Connection();
         await connection.OpenAsync(ct);
-        await using var cmd = new SqlCommand("""
-            SELECT ID, PhaseID FROM dbo.Survey_FieldPacketPhases
-            WHERE ParentID = @ParentID
-            """, connection);
-        cmd.Parameters.Add("@ParentID", SqlDbType.Int).Value = checklistId;
-        var removed = new List<int>();
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
-            if (!retained.Contains(reader.GetInt32(1))) removed.Add(reader.GetInt32(0));
-        return removed.ToArray();
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+        await using var command = new SqlCommand("""
+            SELECT ID FROM dbo.Survey_FieldPacketChecklists WITH (UPDLOCK, HOLDLOCK)
+            WHERE ID = @ID
+            """, connection, transaction);
+        command.Parameters.Add("@ID", SqlDbType.Int).Value = checklistId;
+        if (await command.ExecuteScalarAsync(ct) is null)
+            throw new ArgumentException("Checklist does not exist.");
+        var result = await action(ct);
+        await transaction.CommitAsync(ct);
+        return result;
     }
 
     // Available request regions come from BGE's region mapping, not
