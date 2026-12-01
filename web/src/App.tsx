@@ -53,7 +53,7 @@ function validateChecklist(draft: Packet, regions: { code: string }[], different
 function PhaseSummary({ phase, attachmentCount }: { phase: Phase; attachmentCount?: number }) {
   return <span className="phase-summary-metadata">
     <span>{phase.tasks.length} {phase.tasks.length === 1 ? 'survey task' : 'survey tasks'}</span>
-    <span>{attachmentCount === undefined ? 'Attachments: unavailable or loading' : attachmentCount + (attachmentCount === 1 ? ' attachment' : ' attachments')}</span>
+    <span>{attachmentCount === undefined ? 'Attachments: —' : attachmentCount + (attachmentCount === 1 ? ' attachment' : ' attachments')}</span>
     {phase.dueDate && <span>Due {formatPhaseDate(phase.dueDate)}</span>}
   </span>;
 }
@@ -549,7 +549,7 @@ export default function App() {
     Object.values(queuedFileDeletes).some(files => files.length)));
   const validationIssues = draft && validationAttempted ? validateChecklist(draft, regionOptions, differentApprover) : [];
   const fieldIssue = (key: string) => validationIssues.find(issue => issue.key === key)?.message;
-  const fieldValidation = (key: string) => ({ 'data-validation-key': key, 'data-invalid': Boolean(fieldIssue(key)), 'data-validation-message': fieldIssue(key) });
+  const fieldValidation = (key: string) => ({ 'data-validation-key': key, 'data-invalid': Boolean(fieldIssue(key)), 'aria-invalid': Boolean(fieldIssue(key)) || undefined, 'data-validation-message': fieldIssue(key) });
   useEffect(() => {
     if (!dirty && !saving) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
@@ -816,7 +816,7 @@ export default function App() {
     const phase = draft?.phases.find(item => item.phaseId === phaseId);
     if (!phase) return;
     const isSaved = selected?.phases.some(item => item.phaseId === phaseId);
-    const warning = isSaved ? ' Saved attachments must be removed separately before a saved phase can be deleted.' : '';
+    const warning = isSaved ? ' If this phase has saved attachments, remove them and use Save Changes before deleting the phase.' : '';
     if (!window.confirm('Delete "' + (phase.phase.trim() || 'Untitled phase') + '" and its survey tasks? Queued files for this phase will be discarded.' + warning)) return;
     setCollapsedPhaseIds(ids => ids.filter(id => id !== phaseId));
     setDraft(current => current ? { ...current, phases: current.phases.filter(p => p.phaseId !== phaseId) } : null);
@@ -846,7 +846,7 @@ export default function App() {
   const updateDraft = (changes: Partial<Packet>) => setDraft(current => current ? { ...current, ...changes } : null);
   const updatePhase = (phaseId: number, changes: Partial<Phase>) =>
     setDraft(current => current ? { ...current, phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, ...changes } : p) } : null);
-  const save = async () => {
+  const save = async (submitForApproval = true) => {
     if (!draft || saving || saveLock.current) return;
     setValidationAttempted(true);
     const issues = validateChecklist(draft, regionOptions, differentApprover);
@@ -982,7 +982,7 @@ export default function App() {
       // Handoff intentionally happens after every upload and delete has
       // returned successfully; SQL saves alone never start the approval flow.
       let handoffNotice = '';
-      {
+      if (submitForApproval) {
         setSaveProgress('Submitting saved checklist for approval…');
         try {
           const response = await fetch('/api/packets/' + savedChecklistId + '/submit', {
@@ -1010,6 +1010,8 @@ export default function App() {
             ' and all attachments were saved, but the approval handoff could not be confirmed. ' +
             'Ask an administrator to inspect Power Automate before retrying.';
         }
+      } else {
+        handoffNotice = 'Checklist #' + savedChecklistId + ' was updated and remains Pending Changes. No approval was sent.';
       }
       setAttachmentsRevision(value => value + 1);
       setStagedAttachments({});
@@ -1233,12 +1235,15 @@ export default function App() {
             <footer className="checklist-form-footer">
               <div className="checklist-form-footer-copy">
                 <strong>{draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Resubmit for approval' : 'Submit for approval'}</strong>
-                <span>{draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save your corrections and send the checklist back to the approver.' : 'Save the checklist, phases and attachments, then send it for approval.'}</span>
+                <span>{draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save your corrections and send the checklist back to the approver, or save without submitting.' : 'Save the checklist, phases and attachments, then send it for approval.'}</span>
                 {saveProgress && <span className="checklist-form-progress" role="status">{saveProgress}</span>}
                 {error && <span className="checklist-form-footer-error" role="alert">{error}</span>}
               </div>
+              <div className="checklist-footer-actions">
+                {draft.id > 0 && draft.status.trim().toLowerCase() === 'pending changes' && <button type="button" className="checklist-save-secondary" disabled={saving} onClick={() => void save(false)}>Save Changes</button>}
               <button type="button" className="checklist-save-button" disabled={saving}
                 onClick={() => void save()}>{saving ? 'Submitting…' : draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Resubmit for Approval' : 'Submit for Approval'}</button>
+              </div>
             </footer>
           </div>
         </> : !selected ? <>
