@@ -52,7 +52,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         int Id, string JobName, string ProjectNumber, string Status,
         string? SiteAccess, string? Comments, string? ProjectManagerNumber,
         string? SecondaryApproverNumber, string? TechNumbersJson, string? CreatedByNumber,
-        string? Region);
+        string? Region, string? ApproverComments);
 
     // These values are taken only from the API's validated Entra access token.
     // The SPA's displayed username is not an authenticated API identity claim.
@@ -257,7 +257,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             Person(row.ProjectManagerNumber, people),
             techNumbers.Select(n => Person(n, people)!).ToArray(),
             Person(row.SecondaryApproverNumber, people),
-            [], row.Region);
+            [], row.Region, row.ApproverComments);
     }
 
     private static async Task<List<StoredPacket>> ReadPacketRows(
@@ -267,7 +267,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         cmd.CommandText = """
             SELECT ID, JobName, ProjectNumber, Status, SiteAccess, Comments,
                    ProjectManagerNumber, SecondaryApproverNumber,
-                   TechNumbersJson, CreatedByNumber, Region
+                   TechNumbersJson, CreatedByNumber, Region, ApproverComments
             FROM dbo.Survey_FieldPacketChecklists
             WHERE (@ID IS NULL OR ID = @ID)
             ORDER BY ID DESC
@@ -280,7 +280,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 reader.GetInt32(0), DbString(reader, 1) ?? "", DbString(reader, 2) ?? "",
                 DbString(reader, 3) ?? "Unknown", DbString(reader, 4), DbString(reader, 5),
                 DbString(reader, 6), DbString(reader, 7), DbString(reader, 8), DbString(reader, 9),
-                DbString(reader, 10)));
+                DbString(reader, 10), DbString(reader, 11)));
         return result;
     }
 
@@ -648,4 +648,4 @@ sealed record SurveyPhase(int PhaseId, string Phase, string DueDate, SurveyTask[
 sealed record SurveyPacket(int Id, string JobNames, string JobNumbers, string Status,
     string CreatedBy, string SiteAccess, string Comments,
     SurveyPerson? ProjectManager, SurveyPerson[] Techs, SurveyPerson? SecondaryApprover,
-    SurveyPhase[] Phases, string? Region);
+    SurveyPhase[] Phases, string? Region, string? ApproverComments);
