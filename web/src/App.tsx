@@ -1255,17 +1255,17 @@ export default function App() {
             </section>
             <footer className="checklist-form-footer">
               <div className="checklist-form-footer-copy">
-                <strong>{draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Resubmit for approval' : 'Submit for approval'}</strong>
-                <span>{draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save your corrections and send the checklist back to the approver, or save without submitting.' : 'Save the checklist, phases and attachments, then send it for approval.'}</span>
+                <strong>Save your checklist</strong>
+                <span>{draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save your changes without submitting, or save and send the checklist back to the approver.' : 'Save the checklist, phases and attachments, then send it for approval.'}</span>
                 {selected?.id === draft.id && selected.phases.some(phase => !draft.phases.some(current => current.phaseId === phase.phaseId)) &&
                   <span className="phase-deletion-notice">Removed phases and their saved attachments will be deleted when you save or resubmit.</span>}
                 {saveProgress && <span className="checklist-form-progress" role="status">{saveProgress}</span>}
                 {error && <span className="checklist-form-footer-error" role="alert">{error}</span>}
               </div>
               <div className="checklist-footer-actions">
-                {draft.id > 0 && draft.status.trim().toLowerCase() === 'pending changes' && <button type="button" className="checklist-save-secondary" disabled={saving} onClick={() => void save(false)}>Save Changes</button>}
+                {draft.id > 0 && draft.status.trim().toLowerCase() === 'pending changes' && <button type="button" className="checklist-save-secondary" disabled={saving} onClick={() => void save(false)}>Save Changes Only</button>}
               <button type="button" className="checklist-save-button" disabled={saving}
-                onClick={() => void save()}>{saving ? 'Processing…' : draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Resubmit for Approval' : 'Submit for Approval'}</button>
+                onClick={() => void save()}>{saving ? 'Processing…' : draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save & Resubmit for Approval' : 'Save & Submit for Approval'}</button>
               </div>
             </footer>
           </div>
