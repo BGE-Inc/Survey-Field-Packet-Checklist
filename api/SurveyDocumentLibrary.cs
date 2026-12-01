@@ -317,29 +317,56 @@ sealed class SurveyDocumentLibrary(
         return result;
     }
 
-    public async Task<bool> PhaseHasDocuments(int sqlPhaseRowId, CancellationToken ct)
+    // Called with the checklist SQL transaction holding parent/phase locks.
+    // Resolve documents by the actual SQL row ID, not a client-supplied path.
+    public async Task RemovePhaseDocuments(int sqlPhaseRowId, CancellationToken ct)
     {
         var library = await ResolveLibrary(ct);
         var drive = Drive(library);
         var parent = await GetFolder(
             $"{drive}/root:/{Uri.EscapeDataString(_folderName)}", ct);
-        if (parent is null) return false;
+        if (parent is null) return;
         var parentId = Text(parent.Value, "id")
             ?? throw new InvalidOperationException("Document folder is missing an ID.");
         var location = new PhaseLocation(sqlPhaseRowId, library, parentId);
-
-        // A legacy folder with any contents still references this phase,
-        // even if an older file lacks its PhaseID metadata.
+        var files = await ListForLocation(location, ct);
         var legacyId = await LegacyPhaseFolderId(location, ct);
+        // Do not delete a legacy folder containing unverified files or subfolders.
         if (legacyId is not null)
         {
-            var legacyContents = await Get(
-                $"{drive}/items/{Uri.EscapeDataString(legacyId)}/children?$top=1", ct);
-            if (legacyContents.TryGetProperty("value", out var value) &&
-                value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0)
-                return true;
+            var verified = files.Select(file => file.id).ToHashSet(StringComparer.Ordinal);
+            string? next = $"{drive}/items/{Uri.EscapeDataString(legacyId)}/children?$top=200";
+            while (next is not null)
+            {
+                var page = await Get(next, ct);
+                foreach (var item in page.GetProperty("value").EnumerateArray())
+                    if (!item.TryGetProperty("file", out _) || Text(item, "id") is not { } id || !verified.Contains(id))
+                        throw new InvalidOperationException(
+                            $"Legacy phase folder {sqlPhaseRowId} contains unverified items. Ask an administrator to review them before deleting this phase.");
+                next = Text(page, "@odata.nextLink");
+                if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Unexpected Graph folder pagination URL.");
+            }
         }
-        return (await ListMatchingFiles(location, parentId, ct)).Count > 0;
+        foreach (var file in files.DistinctBy(file => file.id))
+        {
+            // A previous interrupted save may already have removed this item.
+            try { await Json(HttpMethod.Delete, $"{drive}/items/{Uri.EscapeDataString(file.id)}", null, ct); }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { }
+        }
+        if ((await ListForLocation(location, ct)).Count > 0)
+            throw new InvalidOperationException($"SharePoint still contains documents for phase {sqlPhaseRowId}. Retry the save.");
+        if (legacyId is not null)
+        {
+            var remaining = await GetFolder($"{drive}/items/{Uri.EscapeDataString(legacyId)}/children?$top=1", ct);
+            if (remaining is not null)
+            {
+                if (remaining.Value.GetProperty("value").GetArrayLength() > 0)
+                    throw new InvalidOperationException($"Legacy phase folder {sqlPhaseRowId} is not empty. Retry the save.");
+                try { await Json(HttpMethod.Delete, $"{drive}/items/{Uri.EscapeDataString(legacyId)}", null, ct); }
+                catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound) { }
+            }
+        }
     }
 
     public async Task CheckReady(CancellationToken ct)
