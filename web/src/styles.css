@@ -280,8 +280,8 @@ button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
   line-height:1.35;
 }
 .checklist-status-dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
-.checklist-status-pending{background:#fff8e4;border-color:#f5e5ae;color:#866115}
-.checklist-status-changes{background:#fae9e6;border-color:#f1cbc6;color:#9c3327}
+.checklist-status-pending{background:#e7f1fb;border-color:#bed7ee;color:#235a91}
+.checklist-status-changes{background:#fff4ce;border-color:#e3c27a;color:#704a00}
 .checklist-status-approved{background:#e9f5ec;border-color:#cce7d3;color:#296c3d}
 .checklist-status-complete{background:#e7f2f7;border-color:#cfe2eb;color:#206083}
 .checklist-status-neutral{background:#f3f2f1;border-color:#e1dfdd;color:#605e5c}
@@ -1061,3 +1061,20 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
   .page-editor .form .phase-task-row > label.phase-task-input{grid-column:1 / -1;grid-row:3}
   .page-editor .form .phase-task-row .phase-icon-button{grid-column:2;grid-row:1}
 }
+
+/* Shared status badges, phase summaries and submit-time validation. */
+.phase-summary-metadata{display:inline-flex;flex-wrap:wrap;align-items:center;gap:2px 0;white-space:normal}
+.phase-summary-metadata > span + span::before{content:"·";margin:0 7px;color:#817985}
+.phase-validation-note{font-weight:600;color:#a4262c}
+.packet-detail .detail-phase-body[hidden]{display:none}
+.page-editor .form [data-invalid="true"]{color:#a4262c}
+.page-editor .form [data-invalid="true"] input:not([type="radio"]):not([type="checkbox"]),
+.page-editor .form [data-invalid="true"] .picker-control,
+.page-editor .form [data-invalid="true"] .region-select-control,
+.page-editor .form [data-invalid="true"].phase-task-row,
+.page-editor .form button[data-invalid="true"]{border-color:#c23934;box-shadow:0 0 0 1px #c23934}
+.page-editor .form [data-invalid="true"]:not(button)::after{content:attr(data-validation-message);display:block;grid-column:1 / -1;color:#a4262c;font-size:12px;font-weight:600;line-height:1.4;margin-top:3px}
+.page-editor .form [data-invalid="true"].phase-task-row::after{grid-row:3}
+.page-editor .form [data-invalid="true"] .picker-control input{box-shadow:none;border:0}
+@media(max-width:700px){.page-editor .form [data-invalid="true"].phase-task-row::after{grid-row:4}}
+.page-editor .checklist-save-button{white-space:normal;min-width:190px}
