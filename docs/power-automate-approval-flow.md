@@ -63,10 +63,16 @@ The flow must have SQL Server connector permissions, which are Premium. Flow adm
 
 1. Save the flow. Copy the **HTTP POST URL** from its request trigger.
 2. Save the URL as a **Key Vault secret** in `kv-surveyfieldpkt-dev` named `ApprovalWorkflow--TriggerUrl`. **Never** paste it into the React source or commit it to Git.
-3. Confirm that Key Vault already holds `Graph--TenantId`, `Graph--ClientId`, and `Graph--ClientSecret`, used by the existing backend Graph app registration. The C# approval dispatcher acquires a token for `https://service.flow.microsoft.com/.default`.
+3. Confirm that Key Vault already holds `Graph--TenantId`, `Graph--ClientId`, and `Graph--ClientSecret`, used by the existing backend Graph app registration. The C# approval dispatcher requests the OAuth scope `https://service.flow.microsoft.com//.default` (**two slashes** before `.default`), which produces the Microsoft-documented token audience `https://service.flow.microsoft.com/`. Without the audience's trailing slash, the HTTP trigger can respond with HTTP 403 even when the Enterprise Application Object ID is correct.
 4. Change `ApprovalWorkflow:Enabled` in `api/appsettings.Development.json` to `true` (or set `ApprovalWorkflow__Enabled=true` in the API process environment) and restart the API.
 
 If the approval flow URL has not been configured or Enabled is false, the API **does not send approvals**. Checklist saves still work and the user sees a notice.
+
+## HTTP 403 troubleshooting
+
+If there is no Power Automate run and the C# API logs HTTP 403, inspect the API's logged error **code** (for example, `MisMatchingOAuthClaims`). The request may have been rejected *before* the flow started. Confirm the flow's **Specific users in my tenant** list contains the **Enterprise Application/service principal Object ID** for the `Graph--ClientId` app, not the App Registration object ID or application/client ID. The Flow OAuth scope in the C# API must be `https://service.flow.microsoft.com//.default`, yielding audience `https://service.flow.microsoft.com/` with a trailing slash. Confirm the copied URL is the full current HTTPS POST URL and restart the API after updating its Key Vault secret. Do not log or share access tokens or signed trigger URLs. Keep the Response action (202) immediately after the trigger, before SQL/SharePoint lookups.
+
+Before retrying an earlier `NeedsReview` checklist, check Power Automate's trigger/run history by dispatch ID. A failed HTTP response could happen after a request was accepted; blindly resetting the SQL marker can cause duplicate approvals. For a clean integration test, use a separate new DEV checklist after code/configuration fixes.
 
 ## End-to-end test
 
