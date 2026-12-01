@@ -926,7 +926,7 @@ export default function App() {
         {loading && <p role="status">Loading survey data…</p>}
 
         {draft ? <>
-          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Cancel</button><h1>{draft.id ? 'Checklist #' + draft.id + ' — Pending Changes' : 'New Field Packet Checklist'}</h1></div>
+          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Cancel</button><h1>{draft.id ? 'Checklist #' + draft.id : 'New Field Packet Checklist'}</h1>{draft.id > 0 && <span className="status-badge editor-status-badge" data-status={draft.status.trim().toLowerCase()}>{draft.status}</span>}</div>
           <div className="form">
             <section className="panel general-info-panel">
               <h2>General Information</h2>
@@ -1063,15 +1063,13 @@ export default function App() {
                       </div>
                       <button type="button" onClick={() => addSurveyTask(p.phaseId)}>+ Add task</button>
                     </div>
-                    {p.tasks.length > 0 && <div className="phase-task-columns" aria-hidden="true">
-                      <span>Type</span><span>Sub type</span><span></span>
-                    </div>}
                     {p.tasks.length === 0
                       ? <div className="phase-task-empty">
                           <span className="phase-task-empty-icon" aria-hidden="true">+</span>
                           <span>No tasks yet. Select <strong>Add task</strong> to get started.</span>
                         </div>
-                      : p.tasks.map(task => <div className="phase-task-row" key={task.id}>
+                      : p.tasks.map((task, taskIndex) => <div className="phase-task-row" key={task.id}>
+                    <div className="phase-task-card-heading">Task {taskIndex + 1}</div>
                     <div className="phase-task-input">
                       <CatalogCombo label="Type" value={task.type}
                         options={task.type && !taskOptions.types.includes(task.type)
@@ -1089,7 +1087,7 @@ export default function App() {
                     <label className="field phase-task-input"><span className="phase-mobile-label">Notes</span>
                       <input placeholder="Enter notes" value={task.notes} onChange={e => updateSurveyTask(p.phaseId, task.id, { notes: e.target.value })}/>
                     </label>
-                    <button type="button" className="phase-icon-button" aria-label={'Delete survey type row'} title="Delete Type"
+                    <button type="button" className="phase-icon-button" aria-label={'Delete task ' + (taskIndex + 1)} title="Delete task"
                       onClick={() => deleteSurveyTask(p.phaseId, task.id)}>✕</button>
                   </div>)}
                   </div>
