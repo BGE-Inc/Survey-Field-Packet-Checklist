@@ -93,3 +93,5 @@ Before retrying an earlier `NeedsReview` checklist, check Power Automate's trigg
 ### Resubmission test
 
 Reject a DEV checklist through Teams, confirm Pending Changes and saved approver comments, edit the checklist and select Resubmit for Approval. Verify all attachment changes finish first, then the same checklist ID moves to Pending Approval with a fresh dispatch ID and a new Teams approval. Verify duplicate POST requests and NeedsReview states are blocked. The flow must continue checking the current dispatch ID and status before processing each approval; avoid overwriting a later dispatch with an old run. The original requester must perform resubmission.
+
+Pending Changes also offers Save Changes without dispatching another approval. To delete a saved phase with attachments, first remove its attachments and use Save Changes; reopen the checklist, delete the phase, then resubmit. This preserves the existing server-side document-orphan protection.
