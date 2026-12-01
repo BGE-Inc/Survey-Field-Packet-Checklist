@@ -1,22 +1,81 @@
 using System.Net;
-using System.Net.Http.Headers;
-using System.Text.Json;
-using Azure.Core;
 using Azure.Identity;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Identity.Web;
+using Microsoft.Data.SqlClient;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Load Graph credentials from Key Vault using Visual Studio/Azure CLI locally
+// or managed identity when hosted. No client secrets belong in source control.
+var keyVaultUri = builder.Configuration["KeyVault:Uri"];
+if (!string.IsNullOrWhiteSpace(keyVaultUri))
+{
+    builder.Configuration.AddAzureKeyVault(new Uri(keyVaultUri), new DefaultAzureCredential());
+}
+else if (builder.Environment.IsDevelopment())
+{
+    throw new InvalidOperationException("KeyVault:Uri is required in development configuration.");
+}
+
+// Azure App Service settings (ProjectSql__Server and ProjectSql__Database)
+// must take precedence over appsettings and even Key Vault configuration.
+// ASP.NET Core maps double underscores in environment variables to colons.
+builder.Configuration.AddEnvironmentVariables();
+
+// A deployed API must receive its SQL destination from its App Service slot
+// settings, not silently fall back to an appsettings.*.json database. Local
+// development retains the Development JSON defaults for easy debugging.
+var isAzureAppService = !string.IsNullOrWhiteSpace(
+    Environment.GetEnvironmentVariable("WEBSITE_SITE_NAME"));
+if (isAzureAppService)
+{
+    foreach (var name in new[] { "ProjectSql__Server", "ProjectSql__Database" })
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name)))
+            throw new InvalidOperationException(
+                $"Azure App Service requires the '{name}' app setting. " +
+                "Configure it on the current deployment slot before starting the API.");
+    }
+}
+
+// Environment isolation: startup must never silently connect DEV to the
+// production survey database (or production to DEV). ProjectSql is shared
+// by checklist storage, employee/project searches, and region lookups.
+var sqlServer = builder.Configuration["ProjectSql:Server"];
+var sqlDatabase = builder.Configuration["ProjectSql:Database"];
+if (string.IsNullOrWhiteSpace(sqlServer) || string.IsNullOrWhiteSpace(sqlDatabase))
+    throw new InvalidOperationException(
+        "SQL target is missing. Set ProjectSql__Server and ProjectSql__Database " +
+        "in the App Service environment variables (or local Development configuration).");
+if (builder.Environment.IsDevelopment() &&
+    !string.Equals(sqlDatabase, "bgeazrpowerappsDBDev", StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException(
+        "The Development environment must use ProjectSql:Database=bgeazrpowerappsDBDev.");
+if (builder.Environment.IsProduction() &&
+    !string.Equals(sqlDatabase, "bgeazrpowerappsDB", StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException(
+        "The Production environment must use ProjectSql:Database=bgeazrpowerappsDB. " +
+        "Set ASPNETCORE_ENVIRONMENT=Development on DEV deployments.");
+
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
 builder.Services.AddAuthorization();
 builder.Services.AddHttpClient("graph", client =>
 {
     client.BaseAddress = new Uri("https://graph.microsoft.com/v1.0/");
-    client.Timeout = TimeSpan.FromSeconds(30);
+    client.Timeout = TimeSpan.FromMinutes(3);
 });
-builder.Services.AddSingleton<GraphLists>();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<SurveySqlStore>();
+builder.Services.AddScoped<SurveyDocumentLibrary>();
+builder.Services.AddScoped<SurveyApprovalWorkflow>();
+builder.Services.AddHttpClient("approvalFlow", client => client.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddSingleton<ProjectLookup>();
 var app = builder.Build();
+app.Logger.LogInformation(
+    "Survey SQL configured for {SqlServer}/{SqlDatabase} in {Environment}",
+    sqlServer, sqlDatabase, app.Environment.EnvironmentName);
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseAuthentication();
@@ -25,131 +84,271 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 var routes = app.MapGroup("/api").RequireAuthorization().RequireScope("access_as_user");
 routes.MapGet("/me", (System.Security.Claims.ClaimsPrincipal user) =>
     Results.Ok(new { name = user.Identity?.Name, authenticated = true }));
-routes.MapGet("/packets", async (GraphLists graph, CancellationToken ct) =>
+routes.MapGet("/packets", async (SurveySqlStore sql, ILogger<SurveySqlStore> logger, CancellationToken ct) =>
 {
-    try { return Results.Json(await graph.ReadPackets(ct)); }
-    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
-    catch (HttpRequestException ex) { return Results.Problem("SharePoint request failed.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+    try { return Results.Json(await sql.ReadPackets(ct)); }
+    catch (SqlException ex)
+    {
+        logger.LogError(ex, "Survey checklist dashboard SQL query failed");
+        return Results.Problem("Unable to load survey checklists from SQL. Check API logs for the SQL error.", statusCode: 502);
+    }
+    catch (InvalidOperationException ex)
+    {
+        logger.LogError(ex, "Survey checklist dashboard dependency or configuration failed");
+        return Results.Problem(ex.Message, statusCode: 503);
+    }
 });
-routes.MapGet("/packets/{id:int}", async (int id, GraphLists graph, CancellationToken ct) =>
+routes.MapGet("/packets/{id:int}", async (int id, SurveySqlStore sql, CancellationToken ct) =>
 {
-    try { return Results.Json(await graph.ReadPacket(id, ct)); }
+    try
+    {
+        var item = await sql.ReadPacket(id, ct);
+        return item is null ? Results.NotFound(new { error = "Checklist not found." }) :
+            Results.Json(new { item });
+    }
+    catch (SqlException) { return Results.Problem("Unable to load checklist from SQL.", statusCode: 502); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
-    catch (HttpRequestException) { return Results.Problem("SharePoint request failed.", statusCode: 502); }
 });
-routes.MapPost("/packets", () => Results.Problem("Writes disabled pending SharePoint field mapping and authorization review.", statusCode: 503));
-routes.MapPut("/packets/{id:int}", (int id) => Results.Problem("Writes disabled pending SharePoint field mapping and authorization review.", statusCode: 503));
-routes.MapGet("/people", () => Results.StatusCode(501));
-routes.MapGet("/projects", () => Results.StatusCode(501));
+routes.MapGet("/packets/{id:int}/phases", async (int id, SurveySqlStore sql, CancellationToken ct) =>
+{
+    try { return Results.Json(await sql.ReadPhases(id, ct)); }
+    catch (SqlException) { return Results.Problem("Unable to load phases from SQL.", statusCode: 502); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+});
+routes.MapGet("/regions", async (SurveySqlStore sql, CancellationToken ct) =>
+{
+    try { return Results.Ok(await sql.ReadRegions(ct)); }
+    catch (SqlException) { return Results.Problem("Unable to load region options from vp.OrgMapping.", statusCode: 502); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+});
+routes.MapGet("/survey-task-options", async (SurveySqlStore sql, CancellationToken ct) =>
+{
+    try { return Results.Ok(await sql.ReadTaskOptions(ct)); }
+    catch (SqlException) { return Results.Problem("Unable to load survey task catalog from SQL.", statusCode: 502); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+});
+routes.MapPost("/packets", async (PacketWrite payload, SurveySqlStore sql, CancellationToken ct) =>
+{
+    try { return Results.Json(await sql.SavePacket(null, payload, ct)); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (SqlException) { return Results.Problem("SQL rejected the checklist save.", statusCode: 502); }
+});
+routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload,
+    SurveySqlStore sql, SurveyDocumentLibrary documents, CancellationToken ct) =>
+{
+    try
+    {
+        // Never orphan documents by deleting their SQL phase rows.
+        foreach (var rowId in await sql.RemovedPhaseRowIds(
+            id, payload.Phases?.Select(phase => phase.PhaseId) ?? [], ct))
+        {
+            if (await documents.PhaseHasDocuments(rowId, ct))
+                return Results.Conflict(new {
+                    error = "A removed phase still has files in the SharePoint document library. " +
+                        "Remove its attachments and save first, then delete the phase."
+                });
+        }
+        return Results.Json(await sql.SavePacket(id, payload, ct));
+    }
+    catch (ChecklistNotEditableException ex) { return Results.Conflict(new { error = ex.Message }); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (SqlException) { return Results.Problem("SQL rejected the checklist save.", statusCode: 502); }
+    catch (HttpRequestException ex) { return Results.Problem(
+        "Unable to verify document-library files before deleting a phase.",
+        statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
+// The SPA calls this ONLY after every attachment upload/delete has completed.
+// This endpoint is intentionally separate from SQL CRUD: the initial SQL save
+// must not start an approval before the document-library upload is finished.
+routes.MapPost("/packets/{id:int}/submit", async (
+    int id, SurveySqlStore sql, SurveyApprovalWorkflow workflow,
+    ILogger<SurveyApprovalWorkflow> logger, CancellationToken ct) =>
+{
+    if (id <= 0) return Results.BadRequest(new { error = "Checklist ID is required." });
+    if (!workflow.Enabled)
+        return Results.Ok(new { configured = false, accepted = false,
+            message = "Checklist saved, but Power Automate approval is not yet configured." });
+
+    var dispatchId = Guid.NewGuid();
+    var claimed = false;
+    try
+    {
+        var region = await sql.BeginApprovalDispatch(id, dispatchId, ct);
+        claimed = true;
+        await workflow.TriggerAsync(id, region, dispatchId, ct);
+        await sql.CompleteApprovalDispatch(id, dispatchId, true, CancellationToken.None);
+        return Results.Accepted(value: new { configured = true, accepted = true, dispatchId });
+    }
+    catch (ChecklistNotEditableException ex)
+    {
+        return Results.Conflict(new { error = ex.Message });
+    }
+    catch (Exception ex)
+    {
+        if (claimed)
+        {
+            // A network failure may occur AFTER the flow accepted the request.
+            // Never automatically retry and risk duplicate Teams approvals.
+            try { await sql.CompleteApprovalDispatch(id, dispatchId, false, CancellationToken.None); }
+            catch (Exception persistError)
+            {
+                logger.LogError(persistError, "Failed to record approval dispatch uncertainty for {ChecklistId}", id);
+            }
+        }
+        logger.LogError(ex, "Approval dispatch failed for checklist {ChecklistId}", id);
+        return Results.Problem(
+            claimed
+                ? "Checklist and files were saved. Approval handoff is unconfirmed; " +
+                  "an administrator must check the flow run history before attempting another dispatch."
+                : "Approval request could not start. Confirm SQL dispatch columns and workflow configuration.",
+            statusCode: 502);
+    }
+});
+routes.MapGet("/attachments/ready", async (SurveyDocumentLibrary library, CancellationToken ct) =>
+{
+    try { await library.CheckReady(ct); return Results.Ok(new { ready = true }); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (HttpRequestException ex) { return Results.Problem(
+        "Graph cannot access the configured SharePoint document library. Verify Graph site access and library settings.",
+        statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
+routes.MapGet("/packets/{id:int}/phases/{phaseId:int}/attachments",
+    async (int id, int phaseId, SurveyDocumentLibrary library, CancellationToken ct) =>
+{
+    try { return Results.Ok(await library.ListAttachments(id, phaseId, ct)); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (SqlException) { return Results.Problem("Unable to resolve the phase in SQL.", statusCode: 502); }
+    catch (HttpRequestException ex) { return Results.Problem(
+        "Unable to list SharePoint documents.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
+routes.MapPut("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileName}",
+    async (int id, int phaseId, string fileName, HttpRequest request,
+        SurveyDocumentLibrary library, CancellationToken ct) =>
+{
+    try { return Results.Ok(await library.UploadAttachment(id, phaseId, fileName, request.Body, request.ContentLength, ct)); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (SqlException) { return Results.Problem("Unable to resolve the phase in SQL.", statusCode: 502); }
+    catch (HttpRequestException ex) { return Results.Problem(
+        "SharePoint document upload failed. Verify Graph write access and the PhaseID library column.",
+        statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
+routes.MapDelete("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileId}",
+    async (int id, int phaseId, string fileId, SurveyDocumentLibrary library, CancellationToken ct) =>
+{
+    try { await library.DeleteAttachment(id, phaseId, fileId, ct); return Results.NoContent(); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+    catch (SqlException) { return Results.Problem("Unable to resolve the phase in SQL.", statusCode: 502); }
+    catch (HttpRequestException ex) { return Results.Problem(
+        "SharePoint document deletion failed.", statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
+});
+routes.MapGet("/people", async (string? search, ProjectLookup lookup, CancellationToken ct) =>
+{
+    try { return Results.Ok(await lookup.SearchEmployees(search, ct)); }
+    catch (SqlException) { return Results.Problem("Unable to query the employee database.", statusCode: 502); }
+    catch (InvalidOperationException) { return Results.Problem("Employee lookup configuration is missing.", statusCode: 503); }
+});
+routes.MapGet("/projects", async (string? search, ProjectLookup lookup, CancellationToken ct) =>
+{
+    try { return Results.Ok(await lookup.Search(search, ct)); }
+    catch (SqlException) { return Results.Problem("Unable to query the project database.", statusCode: 502); }
+    catch (InvalidOperationException) { return Results.Problem("Project lookup configuration is missing.", statusCode: 503); }
+});
 app.MapFallbackToFile("index.html");
 app.Run();
 
-sealed class GraphLists(IConfiguration config, IHttpClientFactory factory)
+sealed class ChecklistNotEditableException(string message) : Exception(message);
+
+record TaskWrite(string Type, string SubType, string Notes);
+record PhaseWrite(int PhaseId, string Phase, string? DueDate, List<TaskWrite>? Tasks);
+record PersonWrite(int Id, string? DisplayName, string? Email, string? Number = null);
+record PacketWrite(string JobNames, string JobNumbers, string? SiteAccess, string? Comments, List<PhaseWrite> Phases,
+    PersonWrite? ProjectManager, List<PersonWrite>? Techs, PersonWrite? SecondaryApprover, string? Region = null);
+
+sealed class ProjectLookup(IConfiguration config)
 {
-    private readonly HttpClient _client = factory.CreateClient("graph");
-    private readonly ClientSecretCredential _credential = new(
-        Required(config, "Graph:TenantId"),
-        Required(config, "Graph:ClientId"),
-        Required(config, "Graph:ClientSecret"));
-
-    private static string Required(IConfiguration cfg, string key) =>
-        !string.IsNullOrWhiteSpace(cfg[key]) ? cfg[key]! :
-        throw new InvalidOperationException($"Missing configuration: {key}");
-
-    private string? _siteId;
-    private string? _checklistListId;
-    private string? _phasesListId;
-    private readonly SemaphoreSlim _discoveryLock = new(1, 1);
-
-    private async Task<(string SiteId, string ChecklistListId, string PhasesListId)> ResolveLists(CancellationToken ct)
+    public async Task<object> SearchEmployees(string? search, CancellationToken ct)
     {
-        if (_siteId is not null && _checklistListId is not null && _phasesListId is not null)
-            return (_siteId, _checklistListId, _phasesListId);
-
-        await _discoveryLock.WaitAsync(ct);
-        try
+        var term = (search ?? "").Trim();
+        if (term.Length < 2) return Array.Empty<object>();
+        if (term.Length > 100) term = term[..100];
+        var connectionInfo = new SqlConnectionStringBuilder
         {
-            if (_siteId is not null && _checklistListId is not null && _phasesListId is not null)
-                return (_siteId, _checklistListId, _phasesListId);
+            DataSource = config["ProjectSql:Server"] ?? throw new InvalidOperationException("SQL server missing."),
+            InitialCatalog = config["ProjectSql:Database"] ?? throw new InvalidOperationException("SQL database missing."),
+            UserID = config["bgeazrpowerapps:Username"] ?? throw new InvalidOperationException("SQL username missing."),
+            Password = config["bgeazrpowerapps:Password"] ?? throw new InvalidOperationException("SQL password missing."),
+            Encrypt = true, TrustServerCertificate = false, ConnectTimeout = Math.Clamp(config.GetValue<int?>("ProjectSql:ConnectTimeoutSeconds") ?? 15, 5, 120)
+        };
+        var matches = new List<object>();
+        await using var connection = new SqlConnection(connectionInfo.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT DISTINCT TOP (50)
+                CONVERT(NVARCHAR(50), [number]) AS EmployeeNumber,
+                LTRIM(RTRIM(email)) AS Email,
+                LTRIM(RTRIM(fullName)) AS DisplayName
+            FROM [ukg].[Employee]
+            WHERE employmentStatus = 'A'
+              AND [number] IS NOT NULL
+              AND NULLIF(LTRIM(RTRIM(email)), '') IS NOT NULL
+              AND NULLIF(LTRIM(RTRIM(fullName)), '') IS NOT NULL
+              AND (fullName LIKE @contains OR email LIKE @contains OR
+                   CONVERT(NVARCHAR(50), [number]) LIKE @contains)
+            ORDER BY DisplayName, Email, EmployeeNumber
+            """;
+        command.Parameters.Add("@contains", System.Data.SqlDbType.NVarChar, 220).Value = "%" + term + "%";
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            matches.Add(new { id = 0, number = reader.GetString(0), email = reader.GetString(1), displayName = reader.GetString(2) });
+        return matches;
+    }
 
-            var hostname = Required(config, "SharePoint:Hostname").Trim();
-            var sitePath = Required(config, "SharePoint:SitePath").Trim().Trim('/');
-            var checklistName = Required(config, "SharePoint:ChecklistListName").Trim();
-            var phasesName = Required(config, "SharePoint:PhasesListName").Trim();
-
-            if (!Uri.CheckHostName(hostname).Equals(UriHostNameType.Dns) ||
-                sitePath.Split('/').Any(segment => segment is "." or ".." or ""))
-                throw new InvalidOperationException("Invalid SharePoint hostname or site path.");
-
-            var site = await Get($"sites/{hostname}:/{string.Join("/", sitePath.Split('/').Select(Uri.EscapeDataString))}", ct);
-            var siteId = site.GetProperty("id").GetString()
-                ?? throw new InvalidOperationException("Graph did not return a SharePoint site ID.");
-
-            string? checklistId = null;
-            string? phasesId = null;
-            string? next = $"sites/{Uri.EscapeDataString(siteId)}/lists?$select=id,displayName&$top=200";
-            while (next is not null)
+    public async Task<object> Search(string? search, CancellationToken ct)
+    {
+        var server = config["ProjectSql:Server"] ?? throw new InvalidOperationException("Project SQL server missing.");
+        var database = config["ProjectSql:Database"] ?? throw new InvalidOperationException("Project SQL database missing.");
+        // Key Vault names: bgeazrpowerapps--Username / bgeazrpowerapps--Password
+        var username = config["bgeazrpowerapps:Username"] ?? throw new InvalidOperationException("Project SQL username missing.");
+        var password = config["bgeazrpowerapps:Password"] ?? throw new InvalidOperationException("Project SQL password missing.");
+        var builder = new SqlConnectionStringBuilder
+        {
+            DataSource = server,
+            InitialCatalog = database,
+            UserID = username,
+            Password = password,
+            Encrypt = true,
+            TrustServerCertificate = false,
+            ConnectTimeout = Math.Clamp(config.GetValue<int?>("ProjectSql:ConnectTimeoutSeconds") ?? 15, 5, 120)
+        };
+        var projects = new List<object>();
+        await using var connection = new SqlConnection(builder.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT TOP (50) WBS1, Name
+            FROM [ldw].[DimProjectHeader]
+            WHERE Status = 'Active'
+              AND (@search = '' OR WBS1 LIKE @prefix OR Name LIKE @contains)
+            ORDER BY WBS1
+            """;
+        var query = (search ?? "").Trim();
+        if (query.Length > 100) query = query[..100];
+        command.Parameters.Add("@search", System.Data.SqlDbType.NVarChar, 100).Value = query;
+        command.Parameters.Add("@prefix", System.Data.SqlDbType.NVarChar, 110).Value = query + "%";
+        command.Parameters.Add("@contains", System.Data.SqlDbType.NVarChar, 210).Value = "%" + query + "%";
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            projects.Add(new
             {
-                var page = await Get(next, ct);
-                foreach (var list in page.GetProperty("value").EnumerateArray())
-                {
-                    var name = list.GetProperty("displayName").GetString();
-                    if (string.Equals(name, checklistName, StringComparison.OrdinalIgnoreCase))
-                        checklistId = list.GetProperty("id").GetString();
-                    if (string.Equals(name, phasesName, StringComparison.OrdinalIgnoreCase))
-                        phasesId = list.GetProperty("id").GetString();
-                }
-                next = page.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
-                if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Unexpected Graph pagination URL.");
-            }
-
-            if (checklistId is null || phasesId is null)
-                throw new InvalidOperationException(
-                    $"Could not locate configured SharePoint lists. Checklist found: {checklistId is not null}; Phases found: {phasesId is not null}.");
-
-            _siteId = siteId;
-            _checklistListId = checklistId;
-            _phasesListId = phasesId;
-            return (siteId, checklistId, phasesId);
-        }
-        finally { _discoveryLock.Release(); }
+                projectNumber = reader.IsDBNull(0) ? "" : reader.GetValue(0).ToString(),
+                projectName = reader.IsDBNull(1) ? "" : reader.GetValue(1).ToString()
+            });
+        return projects;
     }
-
-    private async Task<string> ListPath(CancellationToken ct)
-    {
-        var (siteId, checklistId, _) = await ResolveLists(ct);
-        return $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(checklistId)}/items";
-    }
-
-    private async Task<JsonElement> Get(string path, CancellationToken ct)
-    {
-        var token = await _credential.GetTokenAsync(
-            new TokenRequestContext(["https://graph.microsoft.com/.default"]), ct);
-        using var request = new HttpRequestMessage(HttpMethod.Get, path);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
-        using var response = await _client.SendAsync(request, ct);
-        response.EnsureSuccessStatusCode();
-        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-        return json.RootElement.Clone();
-    }
-
-    public async Task<object> ReadPackets(CancellationToken ct)
-    {
-        var items = new List<JsonElement>();
-        string? next = await ListPath(ct) + "?$expand=fields&$top=100";
-        for (var page = 0; next is not null && page < 20; page++)
-        {
-            var json = await Get(next, ct);
-            if (json.TryGetProperty("value", out var values))
-                items.AddRange(values.EnumerateArray().Select(v => v.Clone()));
-            next = json.TryGetProperty("@odata.nextLink", out var link) ? link.GetString() : null;
-            if (next is not null && !next.StartsWith("https://graph.microsoft.com/v1.0/", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Unexpected Graph pagination URL.");
-        }
-        return new { items, count = items.Count, readOnly = true };
-    }
-
-    public async Task<JsonElement> ReadPacket(int id, CancellationToken ct) =>
-        await Get($"{await ListPath(ct)}/{id}?$expand=fields", ct);
 }

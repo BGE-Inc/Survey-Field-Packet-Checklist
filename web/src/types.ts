@@ -1,3 +1,4 @@
 export type SurveyTask = { id: string; type: string; subType: string; notes: string };
 export type Phase = { phaseId: number; phase: string; dueDate: string; tasks: SurveyTask[] };
-export type Packet = { id: number; jobNames: string; jobNumbers: string; status: string; phases: Phase[] };
+export type Person = { id: number; number?: string; displayName: string; email: string };
+export type Packet = { id: number; jobNames: string; jobNumbers: string; region?: string | null; status: string; createdBy?: string; siteAccess?: string; comments?: string; projectManager?: Person | null; techs?: Person[]; secondaryApprover?: Person | null; phases: Phase[] };
