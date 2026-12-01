@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Azure.Core;
 using Azure.Identity;
 
@@ -30,8 +31,12 @@ sealed class SurveyApprovalWorkflow(
         var secret = Required("Graph:ClientSecret");
 
         var credential = new ClientSecretCredential(tenantId, clientId, secret);
+        // The Flow audience MUST include the trailing slash. Per the Microsoft
+        // identity platform scope syntax, that requires // before .default.
+        // A scope without the double slash returns a token for the wrong aud,
+        // which the Entra-protected HTTP trigger rejects with HTTP 403.
         var token = await credential.GetTokenAsync(
-            new TokenRequestContext(["https://service.flow.microsoft.com/.default"]), ct);
+            new TokenRequestContext(["https://service.flow.microsoft.com//.default"]), ct);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, uri);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
@@ -46,10 +51,25 @@ sealed class SurveyApprovalWorkflow(
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (!response.IsSuccessStatusCode)
         {
-            logger.LogError("Approval flow rejected checklist {ChecklistId}, status {HttpStatus}",
-                checklistId, (int)response.StatusCode);
+            // Log only the provider's error code. Never log authorization
+            // headers, access tokens, or the signed Flow trigger URL.
+            string? errorCode = null;
+            try
+            {
+                var errorBody = await response.Content.ReadAsStringAsync(ct);
+                using var json = JsonDocument.Parse(errorBody);
+                if (json.RootElement.TryGetProperty("error", out var error) &&
+                    error.TryGetProperty("code", out var code) &&
+                    code.ValueKind == JsonValueKind.String)
+                    errorCode = code.GetString();
+            }
+            catch (JsonException) { /* Some failures have non-JSON bodies. */ }
+            logger.LogError(
+                "Approval flow rejected checklist {ChecklistId}, status {HttpStatus}, error code {ErrorCode}",
+                checklistId, (int)response.StatusCode, errorCode ?? "not supplied");
             throw new HttpRequestException(
-                $"Power Automate did not accept the approval request (HTTP {(int)response.StatusCode}).",
+                $"Power Automate did not accept the approval request (HTTP {(int)response.StatusCode}; " +
+                $"code: {errorCode ?? "not supplied"}).",
                 null, response.StatusCode);
         }
 
