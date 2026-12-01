@@ -477,7 +477,8 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         };
     }
 
-    public async Task<object> SavePacket(int? id, PacketWrite input, CancellationToken ct)
+    public async Task<object> SavePacket(int? id, PacketWrite input, CancellationToken ct,
+        Func<int, CancellationToken, Task>? removePhaseDocuments = null)
     {
         if (id is <= 0) throw new ArgumentException("Invalid checklist ID.");
         if (string.IsNullOrWhiteSpace(input.JobNames) || string.IsNullOrWhiteSpace(input.JobNumbers))
@@ -515,14 +516,23 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             var techJson = JsonSerializer.Serialize(techs.Distinct().ToArray());
 
             int savedId;
+            string? owner = null;
             if (id.HasValue)
             {
                 await using var lockCommand = new SqlCommand("""
-                    SELECT Status FROM dbo.Survey_FieldPacketChecklists WITH (UPDLOCK, HOLDLOCK)
+                    SELECT Status, CreatedByNumber FROM dbo.Survey_FieldPacketChecklists WITH (UPDLOCK, HOLDLOCK)
                     WHERE ID = @ID
                     """, connection, transaction);
                 lockCommand.Parameters.Add("@ID", SqlDbType.Int).Value = id.Value;
-                var status = (await lockCommand.ExecuteScalarAsync(ct))?.ToString();
+                string? status = null;
+                await using (var reader = await lockCommand.ExecuteReaderAsync(ct))
+                {
+                    if (await reader.ReadAsync(ct))
+                    {
+                        status = DbString(reader, 0);
+                        owner = DbString(reader, 1);
+                    }
+                }
                 if (status is null)
                     throw new ArgumentException("Checklist does not exist.");
                 if (!string.Equals(status, "Pending Changes", StringComparison.OrdinalIgnoreCase))
@@ -570,6 +580,15 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                     oldPhases[reader.GetInt32(1)] = reader.GetInt32(0);
             }
 
+            var removed = oldPhases.Where(phase => !input.Phases.Any(current => current.PhaseId == phase.Key)).ToArray();
+            var confirmed = (input.RemovedPhaseIds ?? []).ToHashSet();
+            if (confirmed.Overlaps(input.Phases.Select(phase => phase.PhaseId)) || removed.Any(phase => !confirmed.Contains(phase.Key)))
+                throw new ChecklistNotEditableException("The phase list changed or a deletion was not confirmed. Reopen the checklist and try again.");
+            if (removed.Length > 0 && !string.Equals(owner, actor, StringComparison.OrdinalIgnoreCase))
+                throw new ChecklistNotEditableException("Only the original requester can delete a saved phase and its attachments.");
+            if (removed.Length > 0 && removePhaseDocuments is null)
+                throw new InvalidOperationException("Document cleanup is required for saved phase deletion.");
+
             foreach (var phase in input.Phases)
             {
                 var tasks = JsonSerializer.Serialize((phase.Tasks ?? [])
@@ -606,11 +625,18 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 await cmd.ExecuteNonQueryAsync(ct);
             }
 
-            // The API preflights removed phases against the document library
-            // before this transaction. Never delete a phase with linked files.
-            foreach (var old in oldPhases.Where(phase =>
-                         !input.Phases.Any(current => current.PhaseId == phase.Key)))
+            // Validate and stage SQL changes first. Delete linked documents before
+            // removing their SQL rows; on failure SQL rolls back and a retry finds
+            // only remaining documents. SharePoint deletions cannot be rolled back by SQL.
+            foreach (var old in removed)
             {
+                try { await removePhaseDocuments!(old.Value, ct); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    throw new PhaseDocumentCleanupException("Could not finish removing attachments for phase " + old.Key +
+                        ". SQL phase changes were not saved. Some files may already be in the SharePoint recycle bin. " +
+                        "Retry the save, or ask an administrator to review the files if the problem persists.", ex);
+                }
                 await using var cmd = new SqlCommand("""
                     DELETE FROM dbo.Survey_FieldPacketPhases WHERE ID = @ID AND ParentID = @ParentID
                     """, connection, transaction);
