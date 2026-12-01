@@ -145,7 +145,10 @@ routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload,
     catch (ChecklistNotEditableException ex) { return Results.Conflict(new { error = ex.Message }); }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
-    catch (SqlException) { return Results.Problem("SQL rejected the checklist save.", statusCode: 502); }
+    catch (SqlException) { return Results.Problem(
+        payload.RemovedPhaseIds is { Count: > 0 }
+            ? "SQL could not confirm the checklist save. If phase cleanup began, some files may already be in the SharePoint recycle bin. Reopen the checklist or retry the save after verifying its status."
+            : "SQL rejected the checklist save.", statusCode: 502); }
     catch (HttpRequestException ex) { return Results.Problem(
         "Unable to complete document-library operations during the save.",
         statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
