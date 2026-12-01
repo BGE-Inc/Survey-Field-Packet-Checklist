@@ -396,9 +396,9 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         return regions;
     }
 
-    // One-time, compare-and-swap claim: only the original requester can
-    // submit a saved Pending Approval checklist. The database marker prevents
-    // duplicate Power Automate requests on double-click/retry or parallel APIs.
+    // Compare-and-swap claim: only the original requester can submit or
+    // resubmit a rejected checklist. Never reset an ambiguous dispatch.
+    // The database marker prevents duplicate requests on concurrent calls.
     public async Task<string?> BeginApprovalDispatch(int checklistId, Guid dispatchId, CancellationToken ct)
     {
         await using var connection = Connection();
@@ -406,13 +406,15 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         var requesterNumber = await CurrentEmployeeNumber(connection, null, ct);
         await using var command = new SqlCommand("""
             UPDATE dbo.Survey_FieldPacketChecklists WITH (UPDLOCK)
-            SET ApprovalDispatchStatus = N'Starting',
+            SET Status = N'Pending Approval',
+                SubmittedAtUtc = SYSUTCDATETIME(),
+                ApprovalDispatchStatus = N'Starting',
                 ApprovalDispatchId = @DispatchId,
                 ApprovalDispatchStartedAtUtc = SYSUTCDATETIME()
             OUTPUT INSERTED.Region
             WHERE ID = @ID AND CreatedByNumber = @Requester
-              AND Status = N'Pending Approval'
-              AND ApprovalDispatchStatus = N'NotStarted'
+              AND ((Status = N'Pending Approval' AND ApprovalDispatchStatus = N'NotStarted')
+                   OR (Status = N'Pending Changes' AND ApprovalDispatchStatus IN (N'Sent', N'NotStarted')))
             """, connection);
         command.Parameters.Add("@ID", SqlDbType.Int).Value = checklistId;
         command.Parameters.Add("@Requester", SqlDbType.NVarChar, 50).Value = requesterNumber;
@@ -421,7 +423,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         if (region is null)
             throw new ChecklistNotEditableException(
                 "Approval has already been requested, is being processed, or this checklist " +
-                "is not a Pending Approval checklist owned by the signed-in employee.");
+                "is not eligible for submission or resubmission by the signed-in employee.");
         return region is DBNull ? null : region.ToString();
     }
 
