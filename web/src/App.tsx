@@ -2330,7 +2330,7 @@ function SurveyApp() {
                 {error && <span className="checklist-form-footer-error" role="alert">{error}</span>}
               </div>
               <div className="checklist-footer-actions">
-                <button type="button" className="checklist-save-secondary" disabled={saving} onClick={() => void leaveChecklist()}>Cancel</button>
+                {!(draft.id > 0 && draft.status.trim().toLowerCase() === 'pending changes') && <button type="button" className="checklist-save-secondary" disabled={saving} onClick={() => void leaveChecklist()}>Cancel</button>}
                 {canResetChanges && <button type="button" className="checklist-save-secondary checklist-reset-button"
                   disabled={saving || resolvingSavedProject} onClick={resetChanges}>Reset Changes</button>}
                 {draft.id > 0 && draft.status.trim().toLowerCase() === 'pending changes' && <button type="button" className="checklist-save-secondary" disabled={saving || resolvingSavedProject} onClick={() => void save(false)}>Save Changes Only</button>}
