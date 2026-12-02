@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
@@ -35,12 +35,6 @@ function checklistStatusTone(status: string) {
     case 'completed': return 'complete';
     default: return 'neutral';
   }
-}
-
-// Normalize workflow aliases for the gallery filters without changing SQL status values.
-function checklistStatusKey(status: string) {
-  const tone = checklistStatusTone(status);
-  return tone === 'neutral' ? 'other:' + status.trim().toLowerCase() : tone;
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -786,10 +780,23 @@ function ProjectCombo({ selected, query, options, loading, error, onQuery, onSel
     emptyMessage="No matching active projects"/>;
 }
 
+type ChecklistGalleryPage = {
+  items: Packet[]; total: number; page: number; pageSize: number;
+  openTotal: number; completeTotal: number;
+  statuses: { key: string; label: string; count: number }[];
+  creators: string[]; projects: string[]; personalFilterAvailable: boolean;
+};
+
 export default function App() {
   const { instance, accounts } = useMsal();
   const account = accounts[0];
-  const [packets, setPackets] = useState<Packet[]>([]);
+  const [galleryPage, setGalleryPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [galleryRevision, setGalleryRevision] = useState(0);
+  const [galleryResult, setGalleryResult] = useState<{ key: string; accountKey: string; data: ChecklistGalleryPage } | null>(null);
+  const [galleryError, setGalleryError] = useState<{ key: string; message: string } | null>(null);
+  const [galleryLoading, setGalleryLoading] = useState(false);
+  const galleryScrollRef = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<Packet | null>(null);
   const [draft, setDraft] = useState<Packet | null>(null);
   const [collapsedPhaseIds, setCollapsedPhaseIds] = useState<number[]>([]);
@@ -908,9 +915,9 @@ export default function App() {
       throw e;
     }
   };
-  const fetchData = async (path: string): Promise<{ items?: Packet[] }> => {
+  const fetchGallery = async (path: string, signal: AbortSignal): Promise<ChecklistGalleryPage> => {
     const token = await accessToken();
-    const response = await fetch(path, { headers: { Authorization: 'Bearer ' + token } });
+    const response = await fetch(path, { headers: { Authorization: 'Bearer ' + token }, signal, cache: 'no-store' });
     if (!response.ok) {
       // ASP.NET Core returns ProblemDetails with a useful "detail" field
       // for configuration failures (503). Show it rather than masking it.
@@ -923,17 +930,64 @@ export default function App() {
           ? 'The API reported an unavailable dependency or missing configuration. Check its logs.'
           : 'Check the API and SQL connection.')));
     }
-    return response.json() as Promise<{ items?: Packet[] }>;
+    const data = await response.json() as ChecklistGalleryPage;
+    if (!Array.isArray(data.items) || !Array.isArray(data.statuses) ||
+      !Array.isArray(data.creators) || !Array.isArray(data.projects) ||
+      !Number.isInteger(data.total) || data.total < 0 || !Number.isInteger(data.page) || data.page < 1 ||
+      ![10, 25, 50, 100].includes(data.pageSize) || data.items.length > data.pageSize)
+      throw new Error('The API did not return a paginated checklist response. Restart the updated backend and refresh.');
+    return data;
   };
-  const refresh = async () => {
-    setLoading(true); setError('');
-    try {
-      const data = await fetchData('/api/packets');
-      setPackets(data.items ?? []);
-    } catch (e) { setError(e instanceof Error ? e.message : 'Failed to load checklists.'); }
-    finally { setLoading(false); }
-  };
-  useEffect(() => { setMyChecklistsOnly(false); if (account) void refresh(); }, [account?.homeAccountId]);
+
+  // Query parameters, not the current page's rows, determine all gallery filters.
+  const galleryVisible = Boolean(account && !draft && !selected);
+  const accountKey = account?.homeAccountId ?? '';
+  const galleryQuery = new URLSearchParams({
+    page: String(galleryPage), pageSize: String(pageSize), search,
+    createdBy, projectNumber, status, sort: sortOrder, myChecklists: String(myChecklistsOnly)
+  }).toString();
+  const galleryKey = accountKey + '|' + galleryQuery;
+
+  useEffect(() => {
+    setMyChecklistsOnly(false);
+    setGalleryPage(1);
+    setGalleryResult(null);
+    setGalleryError(null);
+  }, [accountKey]);
+
+  useEffect(() => {
+    if (!galleryVisible) { setGalleryLoading(false); return; }
+    const controller = new AbortController();
+    setGalleryLoading(true);
+    setGalleryError(null);
+    // Debounce rapid changes, especially typing in Search. Cancel obsolete
+    // requests so a slower response cannot replace the current filter/page.
+    const timer = window.setTimeout(async () => {
+      try {
+        const data = await fetchGallery('/api/packets?' + galleryQuery, controller.signal);
+        if (controller.signal.aborted) return;
+        const actualQuery = new URLSearchParams(galleryQuery);
+        actualQuery.set('page', String(data.page));
+        actualQuery.set('pageSize', String(data.pageSize));
+        setGalleryResult({ key: accountKey + '|' + actualQuery.toString(), accountKey, data });
+        // SQL clamps an out-of-range page after records are changed.
+        if (data.page !== galleryPage) setGalleryPage(data.page);
+        if (data.pageSize !== pageSize) setPageSize(data.pageSize);
+      } catch (e) {
+        if (!controller.signal.aborted)
+          setGalleryError({ key: galleryKey, message: e instanceof Error ? e.message : 'Failed to load checklists.' });
+      } finally {
+        if (!controller.signal.aborted) setGalleryLoading(false);
+      }
+    }, 200);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [galleryVisible, galleryKey, galleryRevision]);
+
+  useEffect(() => {
+    if (galleryScrollRef.current) galleryScrollRef.current.scrollTop = 0;
+  }, [galleryKey, galleryVisible]);
+
+  const refresh = () => setGalleryRevision(value => value + 1);
   const loadChecklist = async (id: number): Promise<Packet> => {
     const token = await accessToken();
     const [packetResponse, phaseResponse] = await Promise.all([
@@ -964,9 +1018,6 @@ export default function App() {
       const fullPacket = await loadChecklist(packet.id);
       if (requestId !== openRequest.current) return;
       setSavedDetailsNeedRefresh(false);
-      setPackets(current => current.some(item => item.id === fullPacket.id)
-        ? current.map(item => item.id === fullPacket.id ? fullPacket : item)
-        : [...current, fullPacket]);
       setSelected(fullPacket);
       setExpandedDetailPhaseIds(fullPacket.phases.length ? [fullPacket.phases[0].phaseId] : []);
       setDetailLoaded(true);
@@ -1484,6 +1535,7 @@ export default function App() {
         handoffNotice = 'Checklist #' + savedChecklistId + ' was updated and remains Pending Changes. No approval was sent.';
       }
       setPartialSave(false);
+      setGalleryResult(current => current ? { ...current, key: '' } : current);
       // The save and attachment operations have completed. Refresh this record,
       // not the gallery, and never report a read-back failure as a failed save.
       setStagedAttachments({});
@@ -1502,9 +1554,6 @@ export default function App() {
         setSavedDetailsNeedRefresh(false);
         setSelected(fullPacket);
         setDetailLoaded(true);
-        setPackets(current => current.some(item => item.id === fullPacket.id)
-          ? current.map(item => item.id === fullPacket.id ? fullPacket : item)
-          : [...current, fullPacket]);
         if (fullPacket.status.trim().toLowerCase() === 'pending changes') {
           // Preserve the editor and expanded phases. Saved data is the new
           // baseline; subsequent saves use the fresh SQL phase list.
@@ -1529,9 +1578,6 @@ export default function App() {
         setSavedDetailsNeedRefresh(true);
         setExpandedDetailPhaseIds(savedSnapshot.phases.filter(phase => !collapsedPhaseIds.includes(phase.phaseId)).map(phase => phase.phaseId));
         setDraft(null);
-        setPackets(current => current.some(item => item.id === savedSnapshot.id)
-          ? current.map(item => item.id === savedSnapshot.id ? savedSnapshot : item)
-          : [...current, savedSnapshot]);
         handoffWarning = true;
         handoffNotice += ' Saved details could not be refreshed. Reload this checklist to verify its current status.';
       }
@@ -1556,61 +1602,41 @@ export default function App() {
       setSaveProgress('');
     }
   };
-  const creators = useMemo(() => [...new Set(packets.map(p => p.createdBy ?? '').filter(Boolean))].sort(), [packets]);
-  const projects = useMemo(() => [...new Set(packets.map(p => p.jobNumbers).filter(Boolean))].sort(), [packets]);
-  const personalFilterAvailable = packets.some(p => typeof p.isMine === 'boolean');
-  // Counts follow the search and other filters, but never the status filter itself.
-  const matchingChecklists = useMemo(() => packets.filter(p =>
-    (!myChecklistsOnly || p.isMine === true) &&
-    (p.jobNames + ' ' + p.jobNumbers).toLowerCase().includes(search.toLowerCase()) &&
-    (!createdBy || p.createdBy === createdBy) &&
-    (!projectNumber || p.jobNumbers === projectNumber)
-  ), [packets, search, createdBy, projectNumber, myChecklistsOnly]);
-  const statusCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const packet of matchingChecklists) {
-      const key = checklistStatusKey(packet.status);
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    return counts;
-  }, [matchingChecklists]);
-  const statusFilters = useMemo(() => {
-    const options = [
-      { key: '', label: 'Open checklists', tone: 'all' },
-      { key: 'pending', label: 'Pending Approval', tone: 'pending' },
-      { key: 'changes', label: 'Pending Changes', tone: 'changes' }
-    ];
-    if (packets.some(p => checklistStatusKey(p.status) === 'approved') || status === 'approved')
-      options.push({ key: 'approved', label: 'Approved', tone: 'approved' });
-    options.push({ key: 'complete', label: 'Complete', tone: 'complete' });
-    // Preserve filter access for any other statuses returned by SQL.
-    const extras = new Map<string, string>();
-    for (const packet of packets) {
-      const key = checklistStatusKey(packet.status);
-      if (key.startsWith('other:') && !extras.has(key))
-        extras.set(key, packet.status.trim() || 'Unknown status');
-    }
-    if (status.startsWith('other:') && !extras.has(status))
-      extras.set(status, status.slice(6) || 'Unknown status');
-    for (const [key, label] of extras) options.push({ key, label, tone: 'neutral' });
-    return options;
-  }, [packets, status]);
-  // Completed work is available only through the explicit Complete filter.
-  const openChecklistCount = matchingChecklists.length - (statusCounts.get('complete') ?? 0);
-  const galleryTotal = packets.filter(p =>
-    (checklistStatusKey(p.status) === 'complete') === (status === 'complete')
-  ).length;
-  const filtered = useMemo(() => matchingChecklists.filter(p => {
-    const key = checklistStatusKey(p.status);
-    return status ? key === status : key !== 'complete';
-  }).sort((a, b) => {
-    const aDate = Date.parse(a.createdAtUtc ?? '');
-    const bDate = Date.parse(b.createdAtUtc ?? '');
-    // Missing legacy timestamps sort last, irrespective of direction.
-    if (Number.isFinite(aDate) !== Number.isFinite(bDate)) return Number.isFinite(aDate) ? -1 : 1;
-    const comparison = (Number.isFinite(aDate) && Number.isFinite(bDate) ? aDate - bDate : 0) || a.id - b.id;
-    return sortOrder === 'newest' ? -comparison : comparison;
-  }), [matchingChecklists, status, sortOrder]);
+  // Keep full-dataset filter options available while a new page is loading.
+  // Never display another account's cached response or an obsolete page.
+  const galleryMetadata = galleryResult?.accountKey === accountKey ? galleryResult.data : undefined;
+  const currentGallery = galleryResult?.key === galleryKey ? galleryResult.data : undefined;
+  const currentGalleryError = galleryError?.key === galleryKey ? galleryError.message : '';
+  const galleryPending = galleryLoading || (!currentGallery && !currentGalleryError);
+  const creators = galleryMetadata?.creators ?? [];
+  const projects = galleryMetadata?.projects ?? [];
+  const personalFilterAvailable = galleryMetadata?.personalFilterAvailable ?? false;
+  const statusCounts = new Map((currentGallery?.statuses ?? []).map(option => [option.key, option.count]));
+  const statusFilters = [
+    { key: '', label: 'Open checklists', tone: 'all' },
+    { key: 'pending', label: 'Pending Approval', tone: 'pending' },
+    { key: 'changes', label: 'Pending Changes', tone: 'changes' }
+  ];
+  if (galleryMetadata?.statuses.some(option => option.key === 'approved') || status === 'approved')
+    statusFilters.push({ key: 'approved', label: 'Approved', tone: 'approved' });
+  statusFilters.push({ key: 'complete', label: 'Complete', tone: 'complete' });
+  const extras = new Map<string, string>();
+  for (const option of galleryMetadata?.statuses ?? [])
+    if (option.key.startsWith('other:')) extras.set(option.key, option.label || 'Unknown status');
+  if (status.startsWith('other:') && !extras.has(status))
+    extras.set(status, status.slice(6) || 'Unknown status');
+  for (const [key, label] of extras) statusFilters.push({ key, label, tone: 'neutral' });
+
+  const openChecklistCount = (currentGallery?.statuses ?? [])
+    .reduce((count, option) => count + (option.key === 'complete' ? 0 : option.count), 0);
+  const galleryTotal = status === 'complete' ? currentGallery?.completeTotal ?? 0 : currentGallery?.openTotal ?? 0;
+  const matchingTotal = currentGallery?.total ?? 0;
+  const filtered = currentGallery?.items ?? [];
+  const currentPage = currentGallery?.page ?? galleryPage;
+  const pageCount = Math.max(1, Math.ceil(matchingTotal / pageSize));
+  const firstRow = filtered.length ? (currentPage - 1) * pageSize + 1 : 0;
+  const lastRow = filtered.length ? firstRow + filtered.length - 1 : 0;
+  const paginationDisabled = galleryPending || !currentGallery || Boolean(currentGalleryError);
 
   return <>
     <header className="app-header"><div className="brand"><img className="brand-mark" src="/bge-logo.svg" alt="BGE" width={36} height={36}/><span>Survey Field Packet Checklist</span></div><span>{account?.username ?? 'Microsoft sign-in required'}</span></header>
@@ -1810,36 +1836,40 @@ export default function App() {
             </footer>
           </div>
         </> : !selected ? <>
-          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{filtered.length} of {galleryTotal} {status === 'complete' ? 'completed' : 'open'} checklists</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button className="home-secondary-button" onClick={() => void refresh()} disabled={loading}>Refresh</button></div></div>
+          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{galleryPending ? 'Loading checklists…' : currentGalleryError ? 'Unable to refresh checklists' : matchingTotal + ' of ' + galleryTotal + (status === 'complete' ? ' completed checklists' : ' open checklists')}</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button className="home-secondary-button" onClick={refresh} disabled={galleryPending}>Refresh</button></div></div>
           <div className="home-status-filters" role="group" aria-label="Filter checklists by status">
             {statusFilters.map(option => <button type="button" key={option.key}
               className={'home-status-filter home-status-' + option.tone + (status === option.key ? ' is-active' : '')}
-              aria-pressed={status === option.key} onClick={() => setStatus(option.key)}>
+              aria-pressed={status === option.key} onClick={() => { setStatus(option.key); setGalleryPage(1); }}>
               <span className="home-status-filter-label">
                 {option.key && <span className="home-status-filter-dot" aria-hidden="true"/>}
                 {option.label}
               </span>
-              <strong>{option.key ? statusCounts.get(option.key) ?? 0 : openChecklistCount}</strong>
+              <strong>{galleryPending || !currentGallery ? '—' : option.key ? statusCounts.get(option.key) ?? 0 : openChecklistCount}</strong>
             </button>)}
           </div>
           <section className="panel home-filter-panel">
             <div className="filters">
-              <label className="field">Search<input value={search} onChange={e => setSearch(e.target.value)} placeholder="Job name or project number" /></label>
-              <CatalogCombo label="Created By" value={createdBy} options={creators} placeholder="All requesters" onChange={setCreatedBy}/>
-              <CatalogCombo label="Project Number" value={projectNumber} options={projects} placeholder="All projects" onChange={setProjectNumber}/>
-              <CatalogCombo label="Sort" value={sortOrder} options={[{ value: "newest", label: "Newest first" }, { value: "oldest", label: "Oldest first" }]} clearable={false} onChange={value => setSortOrder(value === "oldest" ? "oldest" : "newest")}/>
+              <label className="field">Search<input value={search} maxLength={4000} onChange={e => { setSearch(e.target.value); setGalleryPage(1); }} placeholder="Job name or project number" /></label>
+              <CatalogCombo label="Created By" value={createdBy} options={creators} placeholder="All requesters" onChange={value => { setCreatedBy(value); setGalleryPage(1); }}/>
+              <CatalogCombo label="Project Number" value={projectNumber} options={projects} placeholder="All projects" onChange={value => { setProjectNumber(value); setGalleryPage(1); }}/>
+              <CatalogCombo label="Sort" value={sortOrder} options={[{ value: "newest", label: "Newest first" }, { value: "oldest", label: "Oldest first" }]} clearable={false} onChange={value => { setSortOrder(value === "oldest" ? "oldest" : "newest"); setGalleryPage(1); }}/>
             </div>
             <div className="home-filter-actions">
-              <label className="home-mine-filter" title={!personalFilterAvailable && packets.length ? 'Your employee identity could not be resolved.' : undefined}>
+              <label className="home-mine-filter" title={!personalFilterAvailable && galleryMetadata ? 'Your employee identity could not be resolved.' : undefined}>
                 <input type="checkbox" checked={myChecklistsOnly} disabled={!personalFilterAvailable && !myChecklistsOnly}
-                  onChange={event => setMyChecklistsOnly(event.target.checked)}/>
+                  onChange={event => { setMyChecklistsOnly(event.target.checked); setGalleryPage(1); }}/>
                 <span>My checklists</span>
               </label>
-              <button className="home-secondary-button" onClick={() => { setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest'); setMyChecklistsOnly(false); }}>Clear Filters</button>
+              <button className="home-secondary-button" onClick={() => { setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest'); setMyChecklistsOnly(false); setGalleryPage(1); }}>Clear Filters</button>
             </div>
           </section>
-          <div className="list home-gallery checklist-gallery" role="region" aria-label="Field packet checklists" tabIndex={0}>{filtered.length === 0 ?
-            <p className="checklist-empty">{loading ? 'Loading…' : status === 'complete' ? 'No completed checklists match your filters.' : !status ? 'No open checklists match your filters. Select Complete to view completed requests.' : 'No checklists match your filters.'}</p> :
+          {currentGalleryError && <p className="gallery-error" role="alert">{currentGalleryError}</p>}
+          <div ref={galleryScrollRef} className="list home-gallery checklist-gallery" role="region" aria-label="Field packet checklists" aria-busy={galleryPending} tabIndex={0}>
+            {galleryPending ? <div className="gallery-loading" role="status">
+              <span className="attachment-loading-spinner" aria-hidden="true"/> Loading checklists…
+            </div> : currentGalleryError ? <p className="checklist-empty">Select Refresh to try again.</p> : filtered.length === 0 ?
+            <p className="checklist-empty">{status === 'complete' ? 'No completed checklists match your filters.' : !status ? 'No open checklists match your filters. Select Complete to view completed requests.' : 'No checklists match your filters.'}</p> :
             filtered.map(p => {
               const canEdit = p.status.trim().toLowerCase() === 'pending changes';
               return <button type="button" className="item checklist-row" key={p.id}
@@ -1895,6 +1925,30 @@ export default function App() {
                 </span>
               </button>;
             })}</div>
+          <footer className="gallery-pagination" aria-label="Checklist pagination">
+            <span className="gallery-pagination-range" role="status" aria-live="polite">
+              {galleryPending ? 'Loading…' : currentGalleryError ? 'Results unavailable' :
+                filtered.length ? 'Showing ' + firstRow + '–' + lastRow + ' of ' + matchingTotal : 'Showing 0 of ' + matchingTotal}
+            </span>
+            <div className="gallery-pagination-controls">
+              <div className="gallery-page-size">
+                <CatalogCombo label="Rows per page" value={String(pageSize)}
+                  options={['10', '25', '50', '100']} clearable={false}
+                  onChange={value => { setPageSize(Number(value)); setGalleryPage(1); }}/>
+              </div>
+              <div className="gallery-page-navigation">
+                <button type="button" className="gallery-page-button" title="First page" aria-label="First page"
+                  disabled={paginationDisabled || currentPage <= 1} onClick={() => setGalleryPage(1)}>«</button>
+                <button type="button" className="gallery-page-button" title="Previous page" aria-label="Previous page"
+                  disabled={paginationDisabled || currentPage <= 1} onClick={() => setGalleryPage(currentPage - 1)}>‹</button>
+                <span className="gallery-page-number">{galleryPending || !currentGallery ? '—' : currentPage + ' of ' + pageCount}</span>
+                <button type="button" className="gallery-page-button" title="Next page" aria-label="Next page"
+                  disabled={paginationDisabled || currentPage >= pageCount} onClick={() => setGalleryPage(currentPage + 1)}>›</button>
+                <button type="button" className="gallery-page-button" title="Last page" aria-label="Last page"
+                  disabled={paginationDisabled || currentPage >= pageCount} onClick={() => setGalleryPage(pageCount)}>»</button>
+              </div>
+            </div>
+          </footer>
         </> : <>
           <div className="toolbar editor-heading">
             <button type="button" onClick={() => { openRequest.current++; setSelected(null); setSavedDetailsNeedRefresh(false); setError(''); }}>← Back to checklists</button>
