@@ -1862,18 +1862,22 @@ export default function App() {
                     <span className="checklist-summary-field">
                       <span>Created by</span>
                       <strong>{p.createdBy || 'Not available'}</strong>
-                      <span className="checklist-summary-secondary">{p.createdAtUtc ? formatChecklistCreatedDate(p.createdAtUtc) : 'Date not available'}</span>
+                    </span>
+                    <span className="checklist-summary-field">
+                      <span>Created date</span>
+                      <strong>{formatChecklistCreatedDate(p.createdAtUtc)}</strong>
                     </span>
                     <span className="checklist-summary-field">
                       <span>Project manager</span>
                       <strong>{p.projectManager?.displayName || 'Not assigned'}</strong>
                     </span>
                     <span className="checklist-summary-field">
+                      <span>Phases</span>
+                      <strong>{p.phaseCount ?? (p.phases.length || '—')}</strong>
+                    </span>
+                    <span className="checklist-summary-field">
                       <span>Earliest due date</span>
                       <strong>{p.earliestDueDate ? formatPhaseDate(p.earliestDueDate) : '—'}</strong>
-                      <span className="checklist-summary-secondary">{p.phaseCount != null
-                        ? p.phaseCount + (p.phaseCount === 1 ? ' phase' : ' phases')
-                        : p.phases.length ? p.phases.length + (p.phases.length === 1 ? ' phase' : ' phases') : 'Phase count unavailable'}</span>
                     </span>
                   </span>
                 </span>
