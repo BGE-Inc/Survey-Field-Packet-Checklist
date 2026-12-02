@@ -961,3 +961,13 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
   position:absolute;left:6px;top:50%;transform:translateY(-50%);
   opacity:0;pointer-events:none;
 }
+
+/* Save feedback stays compact and can always be dismissed. */
+.approval-notice{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.approval-notice > span{min-width:0;overflow-wrap:anywhere}
+.approval-notice-warning{background:#fff4e5;border-color:#e7c58e;border-left-color:#9a6700;color:#573b13}
+button.approval-notice-dismiss:not(.item){
+  flex:none;display:grid;place-items:center;width:28px;height:28px;min-height:28px;
+  padding:0;border:0;background:transparent;color:inherit;font-size:20px;font-weight:400;
+}
+button.approval-notice-dismiss:not(.item):hover{background:#0000000d}
