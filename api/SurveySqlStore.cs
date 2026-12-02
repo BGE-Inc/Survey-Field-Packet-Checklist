@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 
 // The three Survey_ tables are the system of record. SharePoint is used only
 // for files, not checklist, phase, task-catalog, or employee data.
-sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextAccessor)
+sealed partial class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextAccessor)
 {
     private SqlConnection Connection()
     {
@@ -74,47 +74,36 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         .FirstOrDefault(candidate => candidate.Contains('@') &&
             !candidate.Contains(' ') && candidate.Length <= 320);
 
-    private static string? AuthenticatedDisplayName(ClaimsPrincipal? principal)
-    {
-        var name = new[]
-        {
-            principal?.FindFirst("name")?.Value,
-            principal?.FindFirst(ClaimTypes.Name)?.Value,
-            principal?.Identity?.Name
-        }.FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate) &&
-            !candidate.Contains('@') && candidate.Trim().Contains(' '));
-        if (!string.IsNullOrWhiteSpace(name)) return name.Trim();
-
-        var first = principal?.FindFirst("given_name")?.Value?.Trim();
-        var last = principal?.FindFirst("family_name")?.Value?.Trim();
-        return !string.IsNullOrWhiteSpace(first) && !string.IsNullOrWhiteSpace(last)
-            ? $"{first} {last}" : null;
-    }
-
     private async Task<string> CurrentEmployeeNumber(SqlConnection connection, SqlTransaction? transaction, CancellationToken ct)
     {
         var principal = contextAccessor.HttpContext?.User;
         if (principal?.Identity?.IsAuthenticated != true)
-            throw new InvalidOperationException("An authenticated Entra access token is required to create a checklist.");
+            throw new SurveyAccessDeniedException("An authenticated employee identity is required.");
 
         var email = AuthenticatedEmail(principal);
-        var displayName = AuthenticatedDisplayName(principal);
 
         async Task<string?> FindUniqueEmployee(string candidate)
         {
             // A person may have multiple UKG snapshots. Accept the result only
             // when every matching snapshot resolves to the same employee number.
             await using var command = new SqlCommand("""
-                SELECT DISTINCT CONVERT(NVARCHAR(50), [number])
-                FROM [ukg].[Employee]
-                WHERE LOWER(LTRIM(RTRIM(email))) = LOWER(@Email)
-                  AND NULLIF(LTRIM(RTRIM(CONVERT(NVARCHAR(50), [number]))), '') IS NOT NULL
+                SELECT DISTINCT LTRIM(RTRIM(CONVERT(NVARCHAR(50), e.[number])))
+                FROM [ukg].[Employee] AS e
+                WHERE LOWER(LTRIM(RTRIM(e.email))) = LOWER(@Email)
+                  AND e.employmentStatus = 'A'
+                  AND NULLIF(LTRIM(RTRIM(CONVERT(NVARCHAR(50), e.[number]))), '') IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM [ukg].[Employee] AS newer
+                      WHERE newer.[number] = e.[number] AND newer.snapshotDate > e.snapshotDate
+                  )
                 """, connection, transaction);
             command.Parameters.Add("@Email", SqlDbType.NVarChar, 320).Value = candidate;
             var employeeNumbers = new List<string>();
             await using var reader = await command.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
                 employeeNumbers.Add(reader.GetString(0));
+            if (employeeNumbers.Count > 1)
+                throw new SurveyAccessDeniedException("The signed-in identity matches more than one employee.");
             return employeeNumbers.Count == 1 ? employeeNumbers[0] : null;
         }
 
@@ -142,36 +131,10 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             if (!string.IsNullOrWhiteSpace(employeeNumber)) return employeeNumber;
         }
 
-        // Some API access tokens omit UPN/email but still carry a verified
-        // Entra 'name' claim. In DEV only, permit an unambiguous exact match
-        // of that authenticated name to ukg.Employee.fullName. This is not
-        // strong enough for production auditing; production should use an
-        // immutable Entra object-ID-to-employee-number mapping.
-        if (config.GetValue<bool>("EmployeeIdentity:AllowUniqueDisplayNameFallback") &&
-            !string.IsNullOrWhiteSpace(displayName))
-        {
-            await using var command = new SqlCommand("""
-                SELECT DISTINCT CONVERT(NVARCHAR(50), [number])
-                FROM [ukg].[Employee]
-                WHERE LOWER(LTRIM(RTRIM(fullName))) = LOWER(@DisplayName)
-                  AND NULLIF(LTRIM(RTRIM(CONVERT(NVARCHAR(50), [number]))), '') IS NOT NULL
-                """, connection, transaction);
-            command.Parameters.Add("@DisplayName", SqlDbType.NVarChar, 255).Value = displayName;
-            var matches = new List<string>();
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-                matches.Add(reader.GetString(0));
-            if (matches.Count == 1) return matches[0];
-            if (matches.Count > 1)
-                throw new InvalidOperationException(
-                    "More than one UKG employee matches the authenticated user's display name. " +
-                    "An administrator must provide a verified Entra identity mapping.");
-        }
-
-        throw new InvalidOperationException(
-            "The API's validated Entra token does not provide a uniquely resolvable employee identity. " +
-            "The access token may omit email/UPN even though the frontend shows a signed-in email. " +
-            "Check the API identity claims or configure a verified Entra object-ID mapping.");
+        // Display names are not a security identifier. Fail closed rather than
+        // granting employee or admin permissions based on a name match.
+        throw new SurveyAccessDeniedException(
+            "The signed-in account could not be matched to an active employee. Contact Technology Solutions.");
     }
 
     private async Task<string> ResolveWritePerson(SqlConnection connection, SqlTransaction transaction, PersonWrite person, CancellationToken ct)
@@ -247,7 +210,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             ? person : new SurveyPerson(0, number, number, "");
     }
 
-    private static SurveyPacket AsPacket(StoredPacket row, Dictionary<string, SurveyPerson> people, string? currentEmployeeNumber)
+    private static SurveyPacket AsPacket(StoredPacket row, Dictionary<string, SurveyPerson> people, SurveyAccess access)
     {
         var techNumbers = ParseNumbers(row.TechNumbersJson);
         var creator = Person(row.CreatedByNumber, people);
@@ -260,7 +223,8 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             Person(row.SecondaryApproverNumber, people),
             [], row.Region, row.ApproverComments, row.Location,
             row.CreatedAtUtc, row.PhaseCount, row.EarliestDueDate, row.LocationName,
-            currentEmployeeNumber is null ? null : string.Equals(row.CreatedByNumber?.Trim(), currentEmployeeNumber.Trim(), StringComparison.OrdinalIgnoreCase));
+            string.Equals(row.CreatedByNumber?.Trim(), access.EmployeeNumber, StringComparison.OrdinalIgnoreCase),
+            CanManage(row, access) && string.Equals(row.Status.Trim(), "Pending Changes", StringComparison.OrdinalIgnoreCase));
     }
 
     private const string PacketColumns = """
@@ -294,35 +258,28 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             reader.GetInt32(14), DbString(reader, 15), DbString(reader, 16));
 
     private static async Task<List<StoredPacket>> ReadPacketRows(
-        SqlConnection connection, int id, CancellationToken ct)
+        SqlConnection connection, int id, string employeeNumber, CancellationToken ct)
     {
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = $"""
             SELECT {PacketColumns}
             FROM dbo.Survey_FieldPacketChecklists AS c
             {PacketSummaryJoins}
-            WHERE c.ID = @ID
+            WHERE c.ID = @ID AND {PacketAccess}
             """;
         cmd.Parameters.Add("@ID", SqlDbType.Int).Value = id;
+        AddEmployeeParameter(cmd, employeeNumber);
         var result = new List<StoredPacket>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct)) result.Add(ReadStoredPacket(reader));
         return result;
     }
 
-    // The personal-list filter is convenience, not authorization. If an
-    // authenticated identity cannot be resolved, the gallery still loads.
-    private async Task<string?> TryCurrentEmployeeNumber(SqlConnection connection, CancellationToken ct)
-    {
-        try { return await CurrentEmployeeNumber(connection, null, ct); }
-        catch (InvalidOperationException) { return null; }
-    }
-
     private sealed record GalleryStatus(string Key, string Label, int Count);
 
     public async Task<object> ReadPackets(
         int page, int pageSize, string? search, string? createdBy, string? projectNumber,
-        string? status, string? sort, bool myChecklists, CancellationToken ct)
+        string? status, string? sort, bool myChecklists, string? region, CancellationToken ct)
     {
         page = Math.Max(1, page);
         pageSize = pageSize is 10 or 25 or 50 or 100 ? pageSize : 25;
@@ -330,13 +287,12 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         var direction = string.Equals(sort, "oldest", StringComparison.OrdinalIgnoreCase) ? "ASC" : "DESC";
         await using var connection = Connection();
         await connection.OpenAsync(ct);
-        var currentEmployee = await TryCurrentEmployeeNumber(connection, ct);
+        var access = await LoadAccess(connection, null, ct);
         await using var cmd = connection.CreateCommand();
         // Materialize lightweight filter keys once. Counts and filter options
         // are computed over the same list; phase aggregates and employee
-        // expansion are needed only for the requested page. Future regional
-        // authorization must constrain the initial checklist SELECT (and the
-        // separate detail/mutation endpoints), not only the page result.
+        // expansion are needed only for the requested page. Authorization is
+        // applied before any counts, filter options, or paging are calculated.
         cmd.CommandText = $"""
             SET NOCOUNT ON;
 
@@ -352,7 +308,10 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                        ELSE CONCAT('other:', LOWER(LTRIM(RTRIM(COALESCE(c.Status, 'Unknown')))))
                    END AS StatusKey
             INTO #GalleryBase
-            FROM dbo.Survey_FieldPacketChecklists AS c;
+            FROM dbo.Survey_FieldPacketChecklists AS c
+            WHERE {PacketAccess}
+              AND (@MyChecklists = 0 OR {PersonalAccess})
+              AND (@Region = '' OR c.Region = @Region);
 
             SELECT n.EmployeeNumber,
                    COALESCE(NULLIF(LTRIM(RTRIM(e.fullName)), ''), n.EmployeeNumber) AS CreatorName
@@ -373,8 +332,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             WHERE (@Search = '' OR CHARINDEX(LOWER(@Search),
                        LOWER(CONCAT(COALESCE(b.JobName, ''), ' ', COALESCE(b.ProjectNumber, '')))) > 0)
               AND (@CreatedBy = '' OR COALESCE(n.CreatorName, 'Not available') = @CreatedBy)
-              AND (@ProjectNumber = '' OR b.ProjectNumber = @ProjectNumber)
-              AND (@MyChecklists = 0 OR (@EmployeeNumber IS NOT NULL AND b.CreatedByNumber = @EmployeeNumber));
+              AND (@ProjectNumber = '' OR b.ProjectNumber = @ProjectNumber);
 
             DECLARE @MatchingCount int = (
                 SELECT COUNT(*) FROM #Matched
@@ -424,7 +382,8 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         cmd.Parameters.Add("@ProjectNumber", SqlDbType.NVarChar, -1).Value = projectNumber ?? "";
         cmd.Parameters.Add("@Status", SqlDbType.NVarChar, -1).Value = status?.Trim().ToLowerInvariant() ?? "";
         cmd.Parameters.Add("@MyChecklists", SqlDbType.Bit).Value = myChecklists;
-        cmd.Parameters.Add("@EmployeeNumber", SqlDbType.NVarChar, 50).Value = Db(currentEmployee);
+        AddEmployeeParameter(cmd, access.EmployeeNumber);
+        cmd.Parameters.Add("@Region", SqlDbType.NVarChar, 50).Value = region?.Trim().ToUpperInvariant() ?? "";
 
         int total, effectivePage, openTotal, completeTotal;
         var statuses = new List<GalleryStatus>();
@@ -453,11 +412,11 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             new[] { row.CreatedByNumber, row.ProjectManagerNumber, row.SecondaryApproverNumber }
                 .Concat(ParseNumbers(row.TechNumbersJson)));
         var people = await EmployeeDirectory(connection, numbers, ct);
-        var packets = rows.Select(row => AsPacket(row, people, currentEmployee)).ToArray();
+        var packets = rows.Select(row => AsPacket(row, people, access)).ToArray();
         return new {
             items = packets, count = packets.Length, total, page = effectivePage, pageSize,
             openTotal, completeTotal, statuses, creators, projects,
-            personalFilterAvailable = currentEmployee is not null, readOnly = true
+            personalFilterAvailable = true, access, readOnly = true
         };
     }
 
@@ -465,14 +424,14 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
     {
         await using var connection = Connection();
         await connection.OpenAsync(ct);
-        var rows = await ReadPacketRows(connection, id, ct);
+        var access = await LoadAccess(connection, null, ct);
+        var rows = await ReadPacketRows(connection, id, access.EmployeeNumber, ct);
         if (rows.Count == 0) return null;
         var row = rows[0];
         var people = await EmployeeDirectory(connection,
             new[] { row.CreatedByNumber, row.ProjectManagerNumber, row.SecondaryApproverNumber }
                 .Concat(ParseNumbers(row.TechNumbersJson)), ct);
-        var currentEmployee = await TryCurrentEmployeeNumber(connection, ct);
-        return AsPacket(row, people, currentEmployee);
+        return AsPacket(row, people, access);
     }
 
     public async Task<object> ReadPhases(int checklistId, CancellationToken ct)
@@ -480,13 +439,17 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         await using var connection = Connection();
         await connection.OpenAsync(ct);
         await using var cmd = connection.CreateCommand();
-        cmd.CommandText = """
+        var employeeNumber = await CurrentEmployeeNumber(connection, null, ct);
+        await RequirePacketAccess(connection, null, checklistId, employeeNumber, false, ct);
+        cmd.CommandText = $"""
             SELECT p.PhaseID, p.Phase, p.DueDate, p.Tasks, p.PhaseOther, p.[Task]
             FROM dbo.Survey_FieldPacketPhases AS p
-            WHERE p.ParentID = @ParentID
+            INNER JOIN dbo.Survey_FieldPacketChecklists AS c ON c.ID = p.ParentID
+            WHERE p.ParentID = @ParentID AND {PacketAccess}
             ORDER BY p.PhaseID
             """;
         cmd.Parameters.Add("@ParentID", SqlDbType.Int).Value = checklistId;
+        AddEmployeeParameter(cmd, employeeNumber);
         var phases = new List<SurveyPhase>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -510,10 +473,13 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         await using var connection = Connection();
         await connection.OpenAsync(ct);
         await using var cmd = connection.CreateCommand();
-        cmd.CommandText = """
-            SELECT TOP (1) ID FROM dbo.Survey_FieldPacketPhases
-            WHERE ParentID = @ParentID AND PhaseID = @PhaseID
+        var employeeNumber = await CurrentEmployeeNumber(connection, null, ct);
+        cmd.CommandText = $"""
+            SELECT TOP (1) p.ID FROM dbo.Survey_FieldPacketPhases AS p
+            INNER JOIN dbo.Survey_FieldPacketChecklists AS c ON c.ID = p.ParentID
+            WHERE p.ParentID = @ParentID AND p.PhaseID = @PhaseID AND {PacketAccess}
             """;
+        AddEmployeeParameter(cmd, employeeNumber);
         cmd.Parameters.Add("@ParentID", SqlDbType.Int).Value = checklistId;
         cmd.Parameters.Add("@PhaseID", SqlDbType.Int).Value = phaseId;
         var id = await cmd.ExecuteScalarAsync(ct);
@@ -528,13 +494,17 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         await using var connection = Connection();
         await connection.OpenAsync(ct);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(ct);
-        await using var command = new SqlCommand("""
-            SELECT ID FROM dbo.Survey_FieldPacketChecklists WITH (UPDLOCK, HOLDLOCK)
-            WHERE ID = @ID
+        var employeeNumber = await CurrentEmployeeNumber(connection, transaction, ct);
+        await using var command = new SqlCommand($"""
+            SELECT c.ID FROM dbo.Survey_FieldPacketChecklists AS c WITH (UPDLOCK, HOLDLOCK)
+            WHERE c.ID = @ID AND {ManageAccess}
+              AND (c.Status = N'Pending Changes'
+                   OR (c.Status = N'Pending Approval' AND c.ApprovalDispatchStatus = N'NotStarted'))
             """, connection, transaction);
         command.Parameters.Add("@ID", SqlDbType.Int).Value = checklistId;
+        AddEmployeeParameter(command, employeeNumber);
         if (await command.ExecuteScalarAsync(ct) is null)
-            throw new ArgumentException("Checklist does not exist.");
+            throw new SurveyAccessDeniedException("Checklist is not accessible or attachments are locked by its status.");
         var result = await action(ct);
         await transaction.CommitAsync(ct);
         return result;
@@ -660,8 +630,9 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         await using var connection = Connection();
         await connection.OpenAsync(ct);
         var requesterNumber = await CurrentEmployeeNumber(connection, null, ct);
-        await using var command = new SqlCommand("""
-            UPDATE dbo.Survey_FieldPacketChecklists WITH (UPDLOCK)
+        await RequirePacketAccess(connection, null, checklistId, requesterNumber, true, ct);
+        await using var command = new SqlCommand($"""
+            UPDATE c WITH (UPDLOCK)
             SET Status = N'Pending Approval',
                 SubmittedAtUtc = SYSUTCDATETIME(),
                 ApprovalDispatchStatus = N'Starting',
@@ -669,12 +640,13 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 ApprovalDispatchStartedAtUtc = SYSUTCDATETIME()
             OUTPUT INSERTED.Region,
                    CASE WHEN DELETED.Status = N'Pending Changes' THEN N'Update' ELSE N'New' END
-            WHERE ID = @ID AND CreatedByNumber = @Requester
+            FROM dbo.Survey_FieldPacketChecklists AS c
+            WHERE c.ID = @ID AND {ManageAccess}
               AND ((Status = N'Pending Approval' AND ApprovalDispatchStatus = N'NotStarted')
                    OR (Status = N'Pending Changes' AND ApprovalDispatchStatus IN (N'Sent', N'NotStarted')))
             """, connection);
         command.Parameters.Add("@ID", SqlDbType.Int).Value = checklistId;
-        command.Parameters.Add("@Requester", SqlDbType.NVarChar, 50).Value = requesterNumber;
+        AddEmployeeParameter(command, requesterNumber);
         command.Parameters.Add("@DispatchId", SqlDbType.UniqueIdentifier).Value = dispatchId;
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
@@ -811,22 +783,35 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             string? owner = null;
             if (id.HasValue)
             {
-                await using var lockCommand = new SqlCommand("""
-                    SELECT Status, CreatedByNumber FROM dbo.Survey_FieldPacketChecklists WITH (UPDLOCK, HOLDLOCK)
-                    WHERE ID = @ID
+                await using var lockCommand = new SqlCommand($"""
+                    SELECT c.Status, c.CreatedByNumber, c.Region
+                    FROM dbo.Survey_FieldPacketChecklists AS c WITH (UPDLOCK, HOLDLOCK)
+                    WHERE c.ID = @ID AND {ManageAccess}
                     """, connection, transaction);
                 lockCommand.Parameters.Add("@ID", SqlDbType.Int).Value = id.Value;
+                AddEmployeeParameter(lockCommand, actor);
                 string? status = null;
+                string? savedRegion = null;
                 await using (var reader = await lockCommand.ExecuteReaderAsync(ct))
                 {
                     if (await reader.ReadAsync(ct))
                     {
                         status = DbString(reader, 0);
                         owner = DbString(reader, 1);
+                        savedRegion = DbString(reader, 2);
                     }
                 }
                 if (status is null)
-                    throw new ArgumentException("Checklist does not exist.");
+                    throw new SurveyAccessDeniedException("Checklist is not accessible.");
+                // A regional administrator must not move someone else's checklist
+                // to a region they do not administer.
+                if (!string.Equals(savedRegion?.Trim(), input.Region?.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(owner?.Trim(), actor, StringComparison.OrdinalIgnoreCase))
+                {
+                    var access = await LoadAccess(connection, transaction, ct, actor);
+                    if (!access.IsGlobalAdmin && !access.AdminRegions.Contains(input.Region!.Trim(), StringComparer.OrdinalIgnoreCase))
+                        throw new SurveyAccessDeniedException("You cannot move this checklist outside your administered regions.");
+                }
                 if (!string.Equals(status, "Pending Changes", StringComparison.OrdinalIgnoreCase))
                     throw new ChecklistNotEditableException(
                         $"Checklist #{id.Value} has status '{status}'. Only Pending Changes checklists can be edited.");
@@ -876,8 +861,6 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             var confirmed = (input.RemovedPhaseIds ?? []).ToHashSet();
             if (confirmed.Overlaps(input.Phases.Select(phase => phase.PhaseId)) || removed.Any(phase => !confirmed.Contains(phase.Key)))
                 throw new ChecklistNotEditableException("The phase list changed or a deletion was not confirmed. Reopen the checklist and try again.");
-            if (removed.Length > 0 && !string.Equals(owner, actor, StringComparison.OrdinalIgnoreCase))
-                throw new ChecklistNotEditableException("Only the original requester can delete a saved phase and its attachments.");
             if (removed.Length > 0 && removePhaseDocuments is null)
                 throw new InvalidOperationException("Document cleanup is required for saved phase deletion.");
 
@@ -973,4 +956,4 @@ sealed record SurveyPacket(int Id, string JobNames, string JobNumbers, string St
     string CreatedBy, string SiteAccess, string Comments,
     SurveyPerson? ProjectManager, SurveyPerson[] Techs, SurveyPerson? SecondaryApprover,
     SurveyPhase[] Phases, string? Region, string? ApproverComments, string? Location,
-    DateTime? CreatedAtUtc, int PhaseCount, string? EarliestDueDate, string? LocationName, bool? IsMine);
+    DateTime? CreatedAtUtc, int PhaseCount, string? EarliestDueDate, string? LocationName, bool? IsMine, bool CanEdit);

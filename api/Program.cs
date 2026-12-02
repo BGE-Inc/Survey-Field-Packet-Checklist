@@ -82,16 +82,31 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 var routes = app.MapGroup("/api").RequireAuthorization().RequireScope("access_as_user");
-routes.MapGet("/me", (System.Security.Claims.ClaimsPrincipal user) =>
-    Results.Ok(new { name = user.Identity?.Name, authenticated = true }));
+// Authorization errors must fail closed; never fall back to unrestricted data.
+routes.AddEndpointFilter(async (context, next) =>
+{
+    try { return await next(context); }
+    catch (SurveyAccessDeniedException ex) { return Results.Json(new { error = ex.Message }, statusCode: 403); }
+    catch (SurveyAdminConflictException ex) { return Results.Conflict(new { error = ex.Message }); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (SqlException) { return Results.Problem("Unable to complete the SQL operation.", statusCode: 502); }
+});
+routes.MapGet("/me", async (SurveySqlStore sql, CancellationToken ct) =>
+    Results.Ok(await sql.ReadAccess(ct)));
+routes.MapGet("/admins", async (SurveySqlStore sql, CancellationToken ct) =>
+    Results.Ok(await sql.ReadAdmins(ct)));
+routes.MapPost("/admins", async (SurveyAdminWrite payload, SurveySqlStore sql, CancellationToken ct) =>
+    Results.Ok(await sql.SaveAdmin(null, payload, ct)));
+routes.MapPut("/admins/{id:int}", async (int id, SurveyAdminWrite payload, SurveySqlStore sql, CancellationToken ct) =>
+    Results.Ok(await sql.SaveAdmin(id, payload, ct)));
 routes.MapGet("/packets", async (int? page, int? pageSize, string? search, string? createdBy,
-    string? projectNumber, string? status, string? sort, bool? myChecklists,
+    string? projectNumber, string? status, string? sort, bool? myChecklists, string? region,
     SurveySqlStore sql, ILogger<SurveySqlStore> logger, CancellationToken ct) =>
 {
-    if (search?.Length > 4000 || createdBy?.Length > 4000 || projectNumber?.Length > 4000 || status?.Length > 4000)
+    if (search?.Length > 4000 || createdBy?.Length > 4000 || projectNumber?.Length > 4000 || status?.Length > 4000 || region?.Length > 50)
         return Results.BadRequest(new { error = "Checklist filter text is too long." });
     try { return Results.Json(await sql.ReadPackets(page ?? 1, pageSize ?? 25,
-        search, createdBy, projectNumber, status, sort, myChecklists ?? false, ct)); }
+        search, createdBy, projectNumber, status, sort, myChecklists ?? false, region, ct)); }
     catch (SqlException ex)
     {
         logger.LogError(ex, "Survey checklist dashboard SQL query failed");
@@ -186,6 +201,7 @@ routes.MapPost("/packets/{id:int}/submit", async (
     ILogger<SurveyApprovalWorkflow> logger, CancellationToken ct) =>
 {
     if (id <= 0) return Results.BadRequest(new { error = "Checklist ID is required." });
+    await sql.EnsurePacketManage(id, ct);
     if (!workflow.Enabled)
         return Results.Ok(new { configured = false, accepted = false,
             message = "Checklist saved, but Power Automate approval is not yet configured." });
@@ -204,6 +220,7 @@ routes.MapPost("/packets/{id:int}/submit", async (
     {
         return Results.Conflict(new { error = ex.Message });
     }
+    catch (SurveyAccessDeniedException) { throw; }
     catch (Exception ex)
     {
         if (claimed)
