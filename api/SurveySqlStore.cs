@@ -279,7 +279,7 @@ sealed partial class SurveySqlStore(IConfiguration config, IHttpContextAccessor 
 
     public async Task<object> ReadPackets(
         int page, int pageSize, string? search, string? createdBy, string? projectNumber,
-        string? status, string? sort, bool myChecklists, string? region, CancellationToken ct)
+        string? status, string? sort, bool myChecklists, string? region, string? location, CancellationToken ct)
     {
         page = Math.Max(1, page);
         pageSize = pageSize is 10 or 25 or 50 or 100 ? pageSize : 25;
@@ -311,7 +311,8 @@ sealed partial class SurveySqlStore(IConfiguration config, IHttpContextAccessor 
             FROM dbo.Survey_FieldPacketChecklists AS c
             WHERE {PacketAccess}
               AND (@MyChecklists = 0 OR {PersonalAccess})
-              AND (@Region = '' OR c.Region = @Region);
+              AND (@Region = '' OR c.Region = @Region)
+              AND (@Location = '' OR (c.Region = 'SE' AND c.[Location] = @Location));
 
             SELECT n.EmployeeNumber,
                    COALESCE(NULLIF(LTRIM(RTRIM(e.fullName)), ''), n.EmployeeNumber) AS CreatorName
@@ -384,6 +385,7 @@ sealed partial class SurveySqlStore(IConfiguration config, IHttpContextAccessor 
         cmd.Parameters.Add("@MyChecklists", SqlDbType.Bit).Value = myChecklists;
         AddEmployeeParameter(cmd, access.EmployeeNumber);
         cmd.Parameters.Add("@Region", SqlDbType.NVarChar, 50).Value = region?.Trim().ToUpperInvariant() ?? "";
+        cmd.Parameters.Add("@Location", SqlDbType.NVarChar, 50).Value = location?.Trim().ToUpperInvariant() ?? "";
 
         int total, effectivePage, openTotal, completeTotal;
         var statuses = new List<GalleryStatus>();
@@ -784,7 +786,7 @@ sealed partial class SurveySqlStore(IConfiguration config, IHttpContextAccessor 
             if (id.HasValue)
             {
                 await using var lockCommand = new SqlCommand($"""
-                    SELECT c.Status, c.CreatedByNumber, c.Region
+                    SELECT c.Status, c.CreatedByNumber, c.Region, c.[Location]
                     FROM dbo.Survey_FieldPacketChecklists AS c WITH (UPDLOCK, HOLDLOCK)
                     WHERE c.ID = @ID AND {ManageAccess}
                     """, connection, transaction);
@@ -792,6 +794,7 @@ sealed partial class SurveySqlStore(IConfiguration config, IHttpContextAccessor 
                 AddEmployeeParameter(lockCommand, actor);
                 string? status = null;
                 string? savedRegion = null;
+                string? savedLocation = null;
                 await using (var reader = await lockCommand.ExecuteReaderAsync(ct))
                 {
                     if (await reader.ReadAsync(ct))
@@ -799,18 +802,20 @@ sealed partial class SurveySqlStore(IConfiguration config, IHttpContextAccessor 
                         status = DbString(reader, 0);
                         owner = DbString(reader, 1);
                         savedRegion = DbString(reader, 2);
+                        savedLocation = DbString(reader, 3);
                     }
                 }
                 if (status is null)
                     throw new SurveyAccessDeniedException("Checklist is not accessible.");
-                // A regional administrator must not move someone else's checklist
-                // to a region they do not administer.
-                if (!string.Equals(savedRegion?.Trim(), input.Region?.Trim(), StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(owner?.Trim(), actor, StringComparison.OrdinalIgnoreCase))
+                // A regional administrator must not move another employee's
+                // checklist outside their assigned region or Southeast location.
+                var scopeChanged = !string.Equals(savedRegion?.Trim(), input.Region?.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(savedLocation?.Trim(), location, StringComparison.OrdinalIgnoreCase);
+                if (scopeChanged && !string.Equals(owner?.Trim(), actor, StringComparison.OrdinalIgnoreCase))
                 {
                     var access = await LoadAccess(connection, transaction, ct, actor);
-                    if (!access.IsGlobalAdmin && !access.AdminRegions.Contains(input.Region!.Trim(), StringComparer.OrdinalIgnoreCase))
-                        throw new SurveyAccessDeniedException("You cannot move this checklist outside your administered regions.");
+                    if (!AdministersScope(access, input.Region, location))
+                        throw new SurveyAccessDeniedException("You cannot move this checklist outside your administered regions or locations.");
                 }
                 if (!string.Equals(status, "Pending Changes", StringComparison.OrdinalIgnoreCase))
                     throw new ChecklistNotEditableException(

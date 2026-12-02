@@ -780,8 +780,8 @@ function ProjectCombo({ selected, query, options, loading, error, onQuery, onSel
     emptyMessage="No matching active projects"/>;
 }
 
-type SurveyAccess = { employeeNumber: string; role: string; isGlobalAdmin: boolean; adminRegions: string[] };
-type AdminAssignment = { id: number; employeeNumber: string; displayName: string; role: string; region: string | null; isActive: boolean };
+type SurveyAccess = { employeeNumber: string; role: string; isGlobalAdmin: boolean; adminRegions: string[]; adminLocations: string[] };
+type AdminAssignment = { id: number; employeeNumber: string; displayName: string; role: string; region: string | null; location: string | null; isActive: boolean };
 
 // Keep administrator icons local and use the shared BGE accent palette.
 type AdminIconName = 'shield' | 'building' | 'map' | 'lock' | 'search' | 'refresh' | 'edit' | 'plus' | 'back' | 'close' | 'users' | 'check';
@@ -803,9 +803,10 @@ function AdminIcon({ name, size = 18 }: { name: AdminIconName; size?: number }) 
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">{paths[name]}</svg>;
 }
 
-function AdminManagement({ token, regions, regionsLoading, regionsError, onBack, onChanged }: {
+function AdminManagement({ token, regions, regionsLoading, regionsError, locations, locationsLoading, locationsError, onBack, onChanged }: {
   token: () => Promise<string>; regions: { code: string; name: string }[];
   regionsLoading: boolean; regionsError: string;
+  locations: { code: string; name: string }[]; locationsLoading: boolean; locationsError: string;
   onBack: () => void; onChanged: () => void;
 }) {
   const [rows, setRows] = useState<AdminAssignment[]>([]);
@@ -822,6 +823,7 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
   const [person, setPerson] = useState<Person[]>([]);
   const [role, setRole] = useState('RegionAdmin');
   const [region, setRegion] = useState('');
+  const [location, setLocation] = useState('');
   const [active, setActive] = useState(true);
   const drawer = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -831,9 +833,13 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
   const activeGlobalAdminCount = new Set(rows
     .filter(row => row.isActive && row.role === 'GlobalAdmin')
     .map(row => row.employeeNumber.trim().toLowerCase())).size;
-  const regionalAssignments = rows.filter(row => row.isActive && row.role === 'RegionAdmin');
+  const regionalAssignments = rows.filter(row => row.isActive && row.role === 'RegionAdmin' &&
+    (row.region === 'SE' ? Boolean(row.location?.trim()) :
+      ['TXH', 'TXN', 'TXC'].includes(row.region ?? '') && !row.location));
   const regionalAdminCount = new Set(regionalAssignments.map(row => row.employeeNumber.trim().toLowerCase())).size;
   const regionCount = new Set(regionalAssignments.map(row => row.region?.trim().toUpperCase()).filter(Boolean)).size;
+  const seLocationCount = new Set(regionalAssignments.filter(row => row.region === 'SE')
+    .map(row => row.location?.trim().toUpperCase()).filter(Boolean)).size;
   const isProtected = (row: AdminAssignment) =>
     row.isActive && row.role === 'GlobalAdmin' && activeGlobalAdminCount <= 1;
   // Protection uses the full list, not the currently filtered rows.
@@ -843,6 +849,11 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
   const regionLabel = (code: string | null) => {
     if (!code) return 'All regions';
     const name = regions.find(item => item.code === code)?.name;
+    return name ? code + ' — ' + name : code;
+  };
+  const locationLabel = (code: string | null | undefined) => {
+    if (!code) return 'Location required';
+    const name = locations.find(item => item.code === code)?.name;
     return name ? code + ' — ' + name : code;
   };
   const roleLabel = (value: string) => value === 'GlobalAdmin' ? 'Global Admin' : 'Regional Admin';
@@ -884,8 +895,10 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
   }, [formOpen]);
 
   const dirty = editing
-    ? role !== editing.role || (role === 'RegionAdmin' ? region : null) !== editing.region || active !== editing.isActive
-    : person.length > 0 || role !== 'RegionAdmin' || region !== '' || !active;
+    ? role !== editing.role || (role === 'RegionAdmin' ? region : null) !== editing.region ||
+      (role === 'RegionAdmin' && region === 'SE' ? location : null) !== (editing.location ?? null) ||
+      active !== editing.isActive
+    : person.length > 0 || role !== 'RegionAdmin' || region !== '' || location !== '' || !active;
   const close = () => {
     if (busy || saveLock.current) return;
     if (dirty && !window.confirm('Discard your unsaved administrator assignment changes?')) return;
@@ -896,16 +909,20 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
     if (row && isProtected(row)) { setListError('The last active Global Admin is protected. ' + protectedMessage); return; }
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setEditing(row); setPerson([]); setRole(row?.role ?? 'RegionAdmin');
-    setRegion(row?.region ?? ''); setActive(row?.isActive ?? true); setFormOpen(true); setFormError(''); setNotice('');
+    setRegion(row?.region ?? ''); setLocation(row?.location ?? ''); setActive(row?.isActive ?? true); setFormOpen(true); setFormError(''); setNotice('');
   };
   const employeeNumber = editing?.employeeNumber ?? person[0]?.number;
   const selectedRegion = role === 'GlobalAdmin' ? null : region;
+  const needsLocation = role === 'RegionAdmin' && region === 'SE';
+  const selectedLocation = needsLocation ? location : null;
   const duplicate = Boolean(employeeNumber && rows.some(row =>
     row.id !== editing?.id && row.employeeNumber.trim().toLowerCase() === employeeNumber.trim().toLowerCase() &&
-    row.role === role && (row.region ?? null) === selectedRegion && (Boolean(editing) || row.isActive)));
+    row.role === role && (row.region ?? null) === selectedRegion &&
+    (row.location ?? null) === selectedLocation && (Boolean(editing) || row.isActive)));
   const validRegion = role !== 'RegionAdmin' || (!regionsLoading && regions.some(item => item.code === region));
+  const validLocation = !needsLocation || (!locationsLoading && locations.some(item => item.code === location));
   const saveDisabled = busy || loading || Boolean(listError) || editingProtected || Boolean(editing && !currentEditing) ||
-    !employeeNumber || !validRegion || duplicate;
+    !employeeNumber || !validRegion || !validLocation || duplicate;
   const save = async () => {
     if (saveLock.current || busy || loading) return;
     if (editingProtected) { setFormError('The last active Global Admin is protected. ' + protectedMessage); return; }
@@ -917,6 +934,9 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
     if (existing && existing.role !== role) changes.push('Change the role from ' + roleLabel(existing.role) + ' to ' + roleLabel(role) + '.');
     if (existing && existing.role === 'RegionAdmin' && role === 'RegionAdmin' && existing.region !== region)
       changes.push('Change regional access from ' + regionLabel(existing.region) + ' to ' + regionLabel(region) + '.');
+    if (existing && existing.role === 'RegionAdmin' && role === 'RegionAdmin' && needsLocation &&
+        (existing.region !== 'SE' || existing.location !== selectedLocation))
+      changes.push('Set Southeast access to ' + locationLabel(selectedLocation) + '.');
     if (!existing && role === 'GlobalAdmin' && active) changes.push('Grant full application access, including administrator management.');
     if (existing && !existing.isActive && active && role === 'GlobalAdmin') changes.push('Reactivate full Global Admin access.');
     if (changes.length && !window.confirm(changes.join('\n') + '\n\nContinue?')) return;
@@ -925,7 +945,7 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
     try {
       await request('/api/admins' + (editing ? '/' + editing.id : ''), {
         method: editing ? 'PUT' : 'POST',
-        body: JSON.stringify({ employeeNumber, role, region: selectedRegion, isActive: active })
+        body: JSON.stringify({ employeeNumber, role, region: selectedRegion, location: selectedLocation, isActive: active })
       });
       setFormOpen(false);
       setNotice(editing ? 'Administrator assignment updated.' : 'Administrator assignment saved.');
@@ -936,13 +956,14 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
   const filtered = rows.filter(row =>
     (!roleFilter || row.role === roleFilter) &&
     (!statusFilter || (statusFilter === 'active' ? row.isActive : !row.isActive)) &&
-    (row.displayName + ' ' + row.employeeNumber + ' ' + roleLabel(row.role) + ' ' + row.role + ' ' + regionLabel(row.region))
+    (row.displayName + ' ' + row.employeeNumber + ' ' + roleLabel(row.role) + ' ' + row.role + ' ' + regionLabel(row.region) +
+      (row.region === 'SE' ? ' ' + locationLabel(row.location) : ''))
       .toLowerCase().includes(search.trim().toLowerCase()));
   const hasFilters = Boolean(search || roleFilter || statusFilter);
   const summary: { label: string; count: number; detail: string; icon: AdminIconName }[] = [
     { label: 'Global Admins', count: activeGlobalAdminCount, detail: 'Full application access', icon: 'shield' },
-    { label: 'Regional Admins', count: regionalAdminCount, detail: regionalAssignments.length + ' active region assignment' + (regionalAssignments.length === 1 ? '' : 's'), icon: 'building' },
-    { label: 'Regions Covered', count: regionCount, detail: 'With an active Regional Admin', icon: 'map' }
+    { label: 'Regional Admins', count: regionalAdminCount, detail: regionalAssignments.length + ' active assignment' + (regionalAssignments.length === 1 ? '' : 's'), icon: 'building' },
+    { label: 'Regions Covered', count: regionCount, detail: seLocationCount ? seLocationCount + ' Southeast location' + (seLocationCount === 1 ? '' : 's') + ' covered' : 'With an active Regional Admin', icon: 'map' }
   ];
   return <div className="admin-management">
     <div className="admin-heading">
@@ -966,7 +987,7 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
     <section className="admin-directory" aria-label="Administrator assignments">
       <div className="admin-directory-header"><h2>Administrator assignments</h2><span>{loading || listError ? '—' : rows.length + ' total'}</span></div>
       <div className="admin-filters">
-        <label className="field admin-search">Search administrators<div className="admin-search-control"><AdminIcon name="search" size={17}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Name, employee number or region"/></div></label>
+        <label className="field admin-search">Search administrators<div className="admin-search-control"><AdminIcon name="search" size={17}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Name, employee number, region or location"/></div></label>
         <CatalogCombo label="Role" value={roleFilter} options={[{value: '', label: 'All roles'}, {value: 'GlobalAdmin', label: 'Global Admin'}, {value: 'RegionAdmin', label: 'Regional Admin'}]} placeholder="All roles" onChange={setRoleFilter}/>
         <CatalogCombo label="Status" value={statusFilter} options={[{value: '', label: 'All statuses'}, {value: 'active', label: 'Active'}, {value: 'inactive', label: 'Inactive'}]} placeholder="All statuses" onChange={setStatusFilter}/>
         <div className="admin-filter-actions">
@@ -978,16 +999,17 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
         : listError ? <div className="admin-empty"><AdminIcon name="users" size={24}/><strong>Administrator list unavailable</strong><span>Use Refresh to try again.</span></div>
         : filtered.length === 0 ? <div className="admin-empty"><AdminIcon name="users" size={26}/><strong>{hasFilters ? 'No matching assignments' : 'No administrator assignments'}</strong><span>{hasFilters ? 'Try another search or clear your filters.' : 'Select Add Admin to create an assignment.'}</span></div>
         : <div className="admin-table-scroll"><table className="admin-table"><thead><tr>
-          <th scope="col">Employee</th><th scope="col">Role</th><th scope="col">Region</th><th scope="col">Status</th><th scope="col" className="admin-action-column">Action</th>
+          <th scope="col">Employee</th><th scope="col">Role</th><th scope="col">Region</th><th scope="col">Location</th><th scope="col">Status</th><th scope="col" className="admin-action-column">Action</th>
         </tr></thead><tbody>
           {filtered.map(row => <tr key={row.id} className={!row.isActive ? 'admin-row-inactive' : undefined}>
             <td><div className="admin-employee"><span className="admin-avatar" aria-hidden="true">{initials(row.displayName)}</span><div><strong>{row.displayName}</strong><span>{row.employeeNumber}</span></div></div></td>
             <td><span className={'admin-role-label' + (row.role === 'GlobalAdmin' ? ' admin-role-global' : '')}>{roleLabel(row.role)}</span></td>
             <td>{regionLabel(row.region)}</td>
-            <td><span className={'admin-status' + (row.isActive ? ' admin-status-active' : '')}><span aria-hidden="true"/>{row.isActive ? 'Active' : 'Inactive'}</span></td>
+            <td>{row.role === 'RegionAdmin' && row.region === 'SE' ? <span className={!row.location ? 'admin-scope-missing' : undefined}>{locationLabel(row.location)}</span> : <span className="muted">—</span>}</td>
+            <td><span className={'admin-status' + (row.isActive ? ' admin-status-active' : '')}><span aria-hidden="true"/>{row.isActive ? 'Active' : 'Inactive'}</span>{row.isActive && row.role === 'RegionAdmin' && row.region === 'SE' && !row.location?.trim() && <div className="admin-scope-missing">No location access</div>}</td>
             <td className="admin-action-column">{isProtected(row)
               ? <span className="admin-protected-label" title={protectedMessage}><AdminIcon name="lock" size={15}/> Protected</span>
-              : <button type="button" className="admin-edit" disabled={busy || loading} onClick={() => start(row)} aria-label={'Edit ' + row.displayName + ', ' + roleLabel(row.role) + ', ' + regionLabel(row.region)}><AdminIcon name="edit" size={16}/> Edit</button>}</td>
+              : <button type="button" className="admin-edit" disabled={busy || loading} onClick={() => start(row)} aria-label={'Edit ' + row.displayName + ', ' + roleLabel(row.role) + ', ' + regionLabel(row.region) + (row.region === 'SE' ? ', ' + locationLabel(row.location) : '')}><AdminIcon name="edit" size={16}/> Edit</button>}</td>
           </tr>)}
         </tbody></table></div>}
       <footer className="admin-table-footer">{loading || listError ? 'Administrator assignments' : 'Showing ' + filtered.length + ' of ' + rows.length + ' administrator assignment' + (rows.length === 1 ? '' : 's')}</footer>
@@ -997,7 +1019,7 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
       onCancel={event => { event.preventDefault(); close(); }}
       onClick={event => { if (event.target === event.currentTarget && (event.clientX < event.currentTarget.getBoundingClientRect().left || event.clientX > event.currentTarget.getBoundingClientRect().right)) close(); }}>
       <div className="admin-drawer-shell">
-        <header className="admin-drawer-heading"><div><h2 id={drawerId}>{editing ? 'Edit administrator' : 'Add administrator'}</h2><p>{editing ? 'Update role, region and access status.' : 'Grant elevated access to a BGE employee.'}</p></div><button ref={closeButton} type="button" className="admin-icon-button" disabled={busy} onClick={close} aria-label="Close administrator drawer"><AdminIcon name="close" size={20}/></button></header>
+        <header className="admin-drawer-heading"><div><h2 id={drawerId}>{editing ? 'Edit administrator' : 'Add administrator'}</h2><p>{editing ? 'Update role, region, location and access status.' : 'Grant elevated access to a BGE employee.'}</p></div><button ref={closeButton} type="button" className="admin-icon-button" disabled={busy} onClick={close} aria-label="Close administrator drawer"><AdminIcon name="close" size={20}/></button></header>
         <div className="admin-drawer-body">
           {formError && <div className="admin-error" role="alert">{formError}</div>}
           {editingProtected && <div className="admin-error" role="alert">The last active Global Admin is protected. {protectedMessage}</div>}
@@ -1009,7 +1031,7 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
             <section className="admin-form-section">
               <fieldset className="admin-role-options"><legend>Administrator role *</legend>
                 {([{ value: 'GlobalAdmin', title: 'Global Admin', detail: 'Full access to all regions and administrator management.', icon: 'shield' },
-                  { value: 'RegionAdmin', title: 'Regional Admin', detail: 'View and edit eligible checklists in an assigned region.', icon: 'building' }] as const).map(item =>
+                  { value: 'RegionAdmin', title: 'Regional Admin', detail: 'View and edit eligible checklists in an assigned region or Southeast location.', icon: 'building' }] as const).map(item =>
                   <label key={item.value} className={'admin-role-option' + (role === item.value ? ' admin-role-selected' : '')}>
                     <input type="radio" name={drawerId + '-role'} value={item.value} checked={role === item.value} onChange={() => { setRole(item.value); setFormError(''); }}/>
                     <span className="admin-role-option-icon"><AdminIcon name={item.icon} size={20}/></span><span><strong>{item.title}</strong><small>{item.detail}</small></span>
@@ -1018,10 +1040,18 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
             </section>
             {role === 'RegionAdmin' && <section className="admin-form-section">
               <CatalogCombo label="Region *" value={region} options={regions.map(item => ({ value: item.code, label: regionLabel(item.code) }))}
-                onChange={setRegion} placeholder={regionsLoading ? 'Loading regions…' : regionsError ? 'Regions unavailable' : 'Select region'}
+                onChange={value => { if (value !== region) setLocation(''); setRegion(value); }} placeholder={regionsLoading ? 'Loading regions…' : regionsError ? 'Regions unavailable' : 'Select region'}
                 disabled={regionsLoading || !regions.length} loading={regionsLoading} error={regionsError}/>
               {regionsError && <p className="admin-hint" role="alert">{regionsError} <button className="admin-text-button" type="button" onClick={onChanged}>Retry</button></p>}
-              <p className="admin-hint">Add a separate assignment for each region the employee administers.</p>
+              {region !== 'SE' && <p className="admin-hint">Add a separate assignment for each region the employee administers.</p>}
+            </section>}
+            {needsLocation && <section className="admin-form-section">
+              <CatalogCombo label="Location *" value={location}
+                options={locations.map(item => ({ value: item.code, label: locationLabel(item.code) }))}
+                onChange={setLocation} placeholder={locationsLoading ? 'Loading locations…' : locationsError ? 'Locations unavailable' : 'Select Southeast location'}
+                disabled={locationsLoading || !locations.length} loading={locationsLoading} error={locationsError}/>
+              {locationsError && <p className="admin-hint" role="alert">{locationsError} <button type="button" className="admin-text-button" onClick={onChanged}>Retry</button></p>}
+              <p className="admin-hint">Access is restricted to this Southeast location. Add another assignment for each additional location.</p>
             </section>}
             <section className="admin-form-section admin-access-section">
               <span className="admin-field-label">Access status</span>
@@ -1052,6 +1082,7 @@ export default function App() {
   const [galleryPage, setGalleryPage] = useState(1);
   const [adminScreen, setAdminScreen] = useState(false);
   const [regionFilter, setRegionFilter] = useState('');
+  const [locationFilter, setLocationFilter] = useState('');
   const [pageSize, setPageSize] = useState(25);
   const [galleryRevision, setGalleryRevision] = useState(0);
   const [galleryResult, setGalleryResult] = useState<{ key: string; accountKey: string; data: ChecklistGalleryPage } | null>(null);
@@ -1206,7 +1237,7 @@ export default function App() {
   const accountKey = account?.homeAccountId ?? '';
   const galleryQuery = new URLSearchParams({
     page: String(galleryPage), pageSize: String(pageSize), search,
-    createdBy, projectNumber, status, sort: sortOrder, myChecklists: String(myChecklistsOnly), region: regionFilter
+    createdBy, projectNumber, status, sort: sortOrder, myChecklists: String(myChecklistsOnly), region: regionFilter, location: regionFilter === 'SE' ? locationFilter : ''
   }).toString();
   const galleryKey = accountKey + '|' + galleryQuery;
 
@@ -1214,6 +1245,7 @@ export default function App() {
     setMyChecklistsOnly(false);
     setAdminScreen(false);
     setRegionFilter('');
+    setLocationFilter('');
     setGalleryPage(1);
     setGalleryResult(null);
     setGalleryError(null);
@@ -1475,12 +1507,13 @@ export default function App() {
     })();
     return () => controller.abort();
   }, [phaseProjectNumber, account?.homeAccountId]);
-  const needsLocations = (draft ? draft.region : selected?.region) === 'SE';
+  // The location catalog is shared by checklist editing, the gallery, and
+  // administrator management. Load it even if no checklist has been opened.
   useEffect(() => {
     setLocationOptions([]);
     setLocationOptionsError('');
     setLocationsLoading(false);
-    if (!needsLocations || !account) return;
+    if (!account) return;
     const controller = new AbortController();
     setLocationsLoading(true);
     void (async () => {
@@ -1501,7 +1534,7 @@ export default function App() {
       }
     })();
     return () => controller.abort();
-  }, [needsLocations, account?.homeAccountId]);
+  }, [account?.homeAccountId, galleryRevision]);
   const edit = (packet: Packet) => {
     setPartialSave(false);
     setSavedDetailsNeedRefresh(false);
@@ -1923,7 +1956,7 @@ export default function App() {
         </div>}
         {loading && <p role="status">Loading survey data…</p>}
 
-        {adminScreen && access?.isGlobalAdmin ? <AdminManagement token={accessToken} regions={regionOptions} regionsLoading={regionOptionsLoading} regionsError={regionOptionsError} onBack={() => { setAdminScreen(false); refresh(); }} onChanged={refresh}/> : draft ? <>
+        {adminScreen && access?.isGlobalAdmin ? <AdminManagement token={accessToken} regions={regionOptions} regionsLoading={regionOptionsLoading} regionsError={regionOptionsError} locations={locationOptions} locationsLoading={locationsLoading} locationsError={locationOptionsError} onBack={() => { setAdminScreen(false); refresh(); }} onChanged={refresh}/> : draft ? <>
           <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { if (dirty && !window.confirm('You have unsaved changes. Discard them and return to the checklist list?')) return; openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setSavedDetailsNeedRefresh(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Back to checklists</button>{!draft.id && <h1>New Field Packet Checklist</h1>}{draft.id > 0 && <StatusBadge status={draft.status}/>}</div>
           <div className="form" key={resetRevision}>
             <section className="panel general-info-panel" inert={saving}>
@@ -2121,7 +2154,7 @@ export default function App() {
               <strong>{galleryPending || !currentGallery ? '—' : option.key ? statusCounts.get(option.key) ?? 0 : openChecklistCount}</strong>
             </button>)}
           </div>
-          <section className="panel home-filter-panel">
+          <section className={'panel home-filter-panel' + (isAdmin ? ' home-filter-panel-scoped' : '')}>
             <div className="filters">
               <label className="field">Search<input value={search} maxLength={4000} onChange={e => { setSearch(e.target.value); setGalleryPage(1); }} placeholder="Job name or project number" /></label>
               <CatalogCombo label="Created By" value={createdBy} options={creators} placeholder="All requesters" onChange={value => { setCreatedBy(value); setGalleryPage(1); }}/>
@@ -2129,13 +2162,23 @@ export default function App() {
               <CatalogCombo label="Sort" value={sortOrder} options={[{ value: "newest", label: "Newest first" }, { value: "oldest", label: "Oldest first" }]} clearable={false} onChange={value => { setSortOrder(value === "oldest" ? "oldest" : "newest"); setGalleryPage(1); }}/>
             </div>
             <div className="home-filter-actions">
-              {isAdmin && <label className="field">Region<select value={regionFilter} disabled={regionOptionsLoading || !regionOptions.length} onChange={event => { setRegionFilter(event.target.value); setGalleryPage(1); }}><option value="">{regionOptionsLoading ? 'Loading regions…' : regionOptionsError ? 'Regions unavailable' : 'All accessible regions'}</option>{regionOptions.map(region => <option key={region.code} value={region.code}>{region.code} — {region.name}</option>)}</select></label>}
+              {isAdmin && <div className="home-scope-filters">
+                <CatalogCombo label="Region" value={regionFilter} options={regionOptions.map(item => ({ value: item.code, label: item.code + ' — ' + item.name }))}
+                  placeholder={regionOptionsLoading ? 'Loading regions…' : 'All accessible regions'}
+                  disabled={regionOptionsLoading || !regionOptions.length} loading={regionOptionsLoading} error={regionOptionsError}
+                  onChange={value => { setRegionFilter(value); setLocationFilter(''); setGalleryPage(1); }}/>
+                {regionFilter === 'SE' && <CatalogCombo label="Location" value={locationFilter}
+                  options={locationOptions.map(item => ({ value: item.code, label: item.code + ' — ' + item.name }))}
+                  placeholder={locationsLoading ? 'Loading locations…' : 'All accessible locations'}
+                  disabled={locationsLoading || !locationOptions.length} loading={locationsLoading} error={locationOptionsError}
+                  onChange={value => { setLocationFilter(value); setGalleryPage(1); }}/>}
+              </div>}
               {isAdmin && <label className="home-mine-filter" title={!personalFilterAvailable && galleryMetadata ? 'Your employee identity could not be resolved.' : undefined}>
                 <input type="checkbox" checked={myChecklistsOnly} disabled={!personalFilterAvailable && !myChecklistsOnly}
                   onChange={event => { setMyChecklistsOnly(event.target.checked); setGalleryPage(1); }}/>
                 <span>My checklists</span>
               </label>}
-              <button className="home-secondary-button" onClick={() => { setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest'); setMyChecklistsOnly(false); setRegionFilter(''); setGalleryPage(1); }}>Clear Filters</button>
+              <button className="home-secondary-button" onClick={() => { setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest'); setMyChecklistsOnly(false); setRegionFilter(''); setLocationFilter(''); setGalleryPage(1); }}>Clear Filters</button>
             </div>
           </section>
           {currentGalleryError && <p className="gallery-error" role="alert">{currentGalleryError}</p>}

@@ -100,13 +100,13 @@ routes.MapPost("/admins", async (SurveyAdminWrite payload, SurveySqlStore sql, C
 routes.MapPut("/admins/{id:int}", async (int id, SurveyAdminWrite payload, SurveySqlStore sql, CancellationToken ct) =>
     Results.Ok(await sql.SaveAdmin(id, payload, ct)));
 routes.MapGet("/packets", async (int? page, int? pageSize, string? search, string? createdBy,
-    string? projectNumber, string? status, string? sort, bool? myChecklists, string? region,
+    string? projectNumber, string? status, string? sort, bool? myChecklists, string? region, string? location,
     SurveySqlStore sql, ILogger<SurveySqlStore> logger, CancellationToken ct) =>
 {
-    if (search?.Length > 4000 || createdBy?.Length > 4000 || projectNumber?.Length > 4000 || status?.Length > 4000 || region?.Length > 50)
+    if (search?.Length > 4000 || createdBy?.Length > 4000 || projectNumber?.Length > 4000 || status?.Length > 4000 || region?.Length > 50 || location?.Length > 50)
         return Results.BadRequest(new { error = "Checklist filter text is too long." });
     try { return Results.Json(await sql.ReadPackets(page ?? 1, pageSize ?? 25,
-        search, createdBy, projectNumber, status, sort, myChecklists ?? false, region, ct)); }
+        search, createdBy, projectNumber, status, sort, myChecklists ?? false, region, location, ct)); }
     catch (SqlException ex)
     {
         logger.LogError(ex, "Survey checklist dashboard SQL query failed");
