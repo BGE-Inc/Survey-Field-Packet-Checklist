@@ -107,3 +107,15 @@ SQL rolls back if document cleanup fails; SharePoint and SQL do not share a tran
 DEV test cases: cancel before save; delete with Save Changes; delete with Resubmit for Approval; retain another phase's files; reject deletion of the last phase; simulate a Graph failure and retry; verify the original requester's authorization and stale unconfirmed phase deletion rejection.
 
 Verify the trigger body contains `eventType: New` on the initial submission and `eventType: Update` when a rejected checklist is resubmitted. Both use the same checklist ID and a fresh dispatch ID for each approval cycle.
+
+### Phase labels in generated PDFs and notifications
+
+For existing projects the phase dropdown reads Phase and ProjectName from dbo.PhaseSummary for the selected Project and combines them as "number - name". For new projects the approved hardcoded catalog already uses that format. The chosen combined label is stored in dbo.Survey_FieldPacketPhases.Phase as a snapshot; when Other is selected, Phase contains Other and PhaseOther contains the required custom description. PhaseOther is NULL for standard selections. Do not confuse PhaseID (the checklist phase sequence) or ID (the SQL row key used for attachments) with the Vantagepoint phase code.
+
+Use the following Power Automate expression within a phase loop or a Select mapping where item() is the current SQL phase row:
+
+```text
+if(equals(item()?['Phase'], 'Other'), coalesce(item()?['PhaseOther'], 'Other'), item()?['Phase'])
+```
+
+This yields a printable phase label directly from the saved row, with no PhaseSummary lookup needed in the flow. Earlier code-only or free-text rows are not migrated automatically; editing a checklist may require reselecting its phase from the current catalog or selecting Other and entering a custom description. The separate Task column is not used by this change.
