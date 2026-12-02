@@ -185,7 +185,7 @@ button.phase-file-action:not(.item):hover{background:var(--accent-soft);color:va
   height:calc(100dvh - 58px);
   min-height:0;
   width:100%;
-  max-width:1920px;
+  max-width:1680px;
   display:flex;
   flex-direction:column;
   overflow:hidden;
@@ -1110,24 +1110,29 @@ button.survey-type-remove:not(.item):hover{background:#dce9f5;color:var(--accent
 }
 .checklist-row-icon{width:40px;height:40px}
 .checklist-row-details{
-  display:grid;grid-template-columns:minmax(220px,1.35fr) minmax(0,2fr);
-  align-items:center;gap:16px 24px;min-width:0
+  display:grid;grid-template-columns:minmax(210px,1.1fr) minmax(0,3fr);
+  align-items:center;gap:12px 22px;min-width:0
 }
 .checklist-row-identity{display:flex;flex-direction:column;gap:5px;min-width:0}
 .checklist-row-title{white-space:normal;overflow-wrap:anywhere}
 .checklist-row-summary{
-  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
-  align-items:start;gap:8px 16px;min-width:0
+  display:grid;
+  grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1.25fr) minmax(44px,.45fr) minmax(0,1.15fr);
+  align-items:start;gap:8px 14px;min-width:0
 }
 .checklist-summary-field{display:flex;flex-direction:column;gap:3px;min-width:0}
 .checklist-summary-field > span{font-size:12px;color:#606c78;font-weight:400;line-height:1.35}
 .checklist-summary-field > strong{font-size:13px;color:#323130;font-weight:600;line-height:1.4;overflow-wrap:anywhere}
-.checklist-summary-field > .checklist-summary-secondary{font-size:12px;line-height:1.35;overflow-wrap:anywhere}
 .checklist-row-end{min-width:0;align-self:center;justify-content:center;gap:8px}
 @media(max-width:1150px){
   .page-home .home-filter-panel{grid-template-columns:minmax(0,1fr);gap:8px}
   .home-filter-actions{justify-content:space-between;min-height:0}
+}
+@media(max-width:1280px){
   .checklist-row-details{grid-template-columns:minmax(0,1fr);gap:10px}
+}
+@media(max-width:900px){
+  .checklist-row-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
 }
 @media(max-width:700px){
   .page-home .home-filter-panel .filters{grid-template-columns:repeat(2,minmax(0,1fr))}
