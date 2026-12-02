@@ -921,17 +921,35 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
   .page-editor .form .phase-top.has-project-task > .field{grid-column:auto;grid-row:auto}
 }
 
-/* Placeholder text is guidance, not a phase option. Keep labels aligned. */
-.page-editor .form .phase-top select.phase-select-placeholder{color:#716e73}
-.page-editor .form .phase-top select:disabled{background:#f5f4f6;color:#716e73;cursor:not-allowed;opacity:1}
-.page-editor .form .phase-top select option{color:#242424}
-
-/* Explicit clear actions keep the dropdown placeholders non-selectable. */
-.page-editor .form .phase-select-with-clear{display:flex;align-items:stretch;gap:4px;min-width:0}
-.page-editor .form .phase-select-with-clear select{flex:1 1 0;min-width:0;width:0}
-.page-editor .form button.phase-selection-clear:not(.item){
-  flex:0 0 30px;width:30px;min-height:36px;padding:0;
-  display:grid;place-items:center;background:transparent;color:#605e5c;
-  border:1px solid #d2cdd5;border-radius:4px;font-size:19px;font-weight:400;
+/* One shared dropdown visual treatment for project, people, catalogs and filters. */
+.unified-picker{position:relative;min-width:0;width:100%;gap:5px;align-content:start}
+.unified-picker > label{font-size:13px;font-weight:600;line-height:1.35}
+.field.unified-picker .unified-picker-control,
+.page-editor .general-info-scroll .field.unified-picker .unified-picker-control{
+  min-height:40px;padding:4px 39px 4px 6px;gap:5px;
+  align-items:center;flex-wrap:wrap;background:#fff;min-width:0;
 }
-.page-editor .form button.phase-selection-clear:not(.item):hover{background:#f0e9f3;color:#742774;border-color:#bca6c2}
+.field.unified-picker .unified-picker-control input,
+.page-editor .form .phase-card .field.unified-picker .unified-picker-control input,
+.page-editor .form .phase-task-row .field.unified-picker .unified-picker-control input{
+  flex:1 1 105px;width:0;min-width:min(100%,105px);min-height:27px;height:27px;
+  border:0;box-shadow:none;border-radius:0;padding:2px 5px;
+  background:transparent;color:#242424;font-size:13px;font-weight:400;
+}
+.field.unified-picker .unified-picker-control input::placeholder{color:#716e73;opacity:1}
+.unified-picker .unified-picker-chip{flex:0 1 auto;min-width:0;max-width:100%;height:auto;align-items:center}
+.unified-picker .unified-picker-chip > span{min-width:0;white-space:normal;overflow:visible;overflow-wrap:anywhere;line-height:1.4}
+.field.unified-picker .unified-picker-control.picker-disabled,
+.page-editor .general-info-scroll .field.unified-picker .unified-picker-control.picker-disabled{
+  background:#f5f4f6;cursor:not-allowed;
+}
+.unified-picker .picker-disabled input{cursor:not-allowed}
+.unified-picker .picker-disabled .picker-chevron{background:transparent}
+.unified-picker-options{
+  position:fixed;z-index:1000;right:auto;top:auto;bottom:auto;
+  overscroll-behavior:contain;max-width:calc(100vw - 16px);
+}
+.unified-picker-options .picker-option{white-space:normal;overflow-wrap:anywhere;line-height:1.4}
+.unified-picker-options .picker-option strong{font-size:13px;font-weight:400}
+.unified-picker-options .picker-option[aria-selected="true"] strong{font-weight:600}
+.page-editor .form [data-invalid="true"] .unified-picker .picker-control input{border:0;box-shadow:none}
