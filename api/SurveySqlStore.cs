@@ -52,7 +52,8 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         int Id, string JobName, string ProjectNumber, string Status,
         string? SiteAccess, string? Comments, string? ProjectManagerNumber,
         string? SecondaryApproverNumber, string? TechNumbersJson, string? CreatedByNumber,
-        string? Region, string? ApproverComments, string? Location);
+        string? Region, string? ApproverComments, string? Location,
+        DateTime? CreatedAtUtc, int PhaseCount, string? EarliestDueDate, string? LocationName);
 
     // These values are taken only from the API's validated Entra access token.
     // The SPA's displayed username is not an authenticated API identity claim.
@@ -246,7 +247,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             ? person : new SurveyPerson(0, number, number, "");
     }
 
-    private static SurveyPacket AsPacket(StoredPacket row, Dictionary<string, SurveyPerson> people)
+    private static SurveyPacket AsPacket(StoredPacket row, Dictionary<string, SurveyPerson> people, string? currentEmployeeNumber)
     {
         var techNumbers = ParseNumbers(row.TechNumbersJson);
         var creator = Person(row.CreatedByNumber, people);
@@ -257,7 +258,9 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             Person(row.ProjectManagerNumber, people),
             techNumbers.Select(n => Person(n, people)!).ToArray(),
             Person(row.SecondaryApproverNumber, people),
-            [], row.Region, row.ApproverComments, row.Location);
+            [], row.Region, row.ApproverComments, row.Location,
+            row.CreatedAtUtc, row.PhaseCount, row.EarliestDueDate, row.LocationName,
+            currentEmployeeNumber is null ? null : string.Equals(row.CreatedByNumber?.Trim(), currentEmployeeNumber.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
     private static async Task<List<StoredPacket>> ReadPacketRows(
@@ -265,12 +268,25 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
     {
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = """
-            SELECT ID, JobName, ProjectNumber, Status, SiteAccess, Comments,
-                   ProjectManagerNumber, SecondaryApproverNumber,
-                   TechNumbersJson, CreatedByNumber, Region, ApproverComments, [Location]
-            FROM dbo.Survey_FieldPacketChecklists
-            WHERE (@ID IS NULL OR ID = @ID)
-            ORDER BY ID DESC
+            SELECT c.ID, c.JobName, c.ProjectNumber, c.Status, c.SiteAccess, c.Comments,
+                   c.ProjectManagerNumber, c.SecondaryApproverNumber,
+                   c.TechNumbersJson, c.CreatedByNumber, c.Region, c.ApproverComments, c.[Location],
+                   c.CreatedAtUtc, phaseStats.PhaseCount,
+                   CONVERT(char(10), phaseStats.EarliestDueDate, 23) AS EarliestDueDate,
+                   loc.LocationName
+            FROM dbo.Survey_FieldPacketChecklists AS c
+            OUTER APPLY (
+                SELECT COUNT(*) AS PhaseCount, MIN(p.DueDate) AS EarliestDueDate
+                FROM dbo.Survey_FieldPacketPhases AS p
+                WHERE p.ParentID = c.ID
+            ) AS phaseStats
+            OUTER APPLY (
+                SELECT MAX(l.locationName) AS LocationName
+                FROM ukg.Locations AS l
+                WHERE c.Region = 'SE' AND l.code = c.[Location] AND l.regionCode = 'SE'
+            ) AS loc
+            WHERE (@ID IS NULL OR c.ID = @ID)
+            ORDER BY c.CreatedAtUtc DESC, c.ID DESC
             """;
         cmd.Parameters.Add("@ID", SqlDbType.Int).Value = id.HasValue ? (object)id.Value : DBNull.Value;
         var result = new List<StoredPacket>();
@@ -280,8 +296,18 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 reader.GetInt32(0), DbString(reader, 1) ?? "", DbString(reader, 2) ?? "",
                 DbString(reader, 3) ?? "Unknown", DbString(reader, 4), DbString(reader, 5),
                 DbString(reader, 6), DbString(reader, 7), DbString(reader, 8), DbString(reader, 9),
-                DbString(reader, 10), DbString(reader, 11), DbString(reader, 12)));
+                DbString(reader, 10), DbString(reader, 11), DbString(reader, 12),
+                reader.IsDBNull(13) ? null : DateTime.SpecifyKind(reader.GetDateTime(13), DateTimeKind.Utc),
+                reader.GetInt32(14), DbString(reader, 15), DbString(reader, 16)));
         return result;
+    }
+
+    // The personal-list filter is convenience, not authorization. If an
+    // authenticated identity cannot be resolved, the gallery still loads.
+    private async Task<string?> TryCurrentEmployeeNumber(SqlConnection connection, CancellationToken ct)
+    {
+        try { return await CurrentEmployeeNumber(connection, null, ct); }
+        catch (InvalidOperationException) { return null; }
     }
 
     public async Task<object> ReadPackets(CancellationToken ct)
@@ -293,7 +319,8 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             new[] { row.CreatedByNumber, row.ProjectManagerNumber, row.SecondaryApproverNumber }
                 .Concat(ParseNumbers(row.TechNumbersJson)));
         var people = await EmployeeDirectory(connection, numbers, ct);
-        var packets = rows.Select(row => AsPacket(row, people)).ToArray();
+        var currentEmployee = await TryCurrentEmployeeNumber(connection, ct);
+        var packets = rows.Select(row => AsPacket(row, people, currentEmployee)).ToArray();
         return new { items = packets, count = packets.Length, readOnly = true };
     }
 
@@ -307,7 +334,8 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         var people = await EmployeeDirectory(connection,
             new[] { row.CreatedByNumber, row.ProjectManagerNumber, row.SecondaryApproverNumber }
                 .Concat(ParseNumbers(row.TechNumbersJson)), ct);
-        return AsPacket(row, people);
+        var currentEmployee = await TryCurrentEmployeeNumber(connection, ct);
+        return AsPacket(row, people, currentEmployee);
     }
 
     public async Task<object> ReadPhases(int checklistId, CancellationToken ct)
@@ -807,4 +835,5 @@ sealed record SurveyPhase(int PhaseId, string Phase, string DueDate, SurveyTask[
 sealed record SurveyPacket(int Id, string JobNames, string JobNumbers, string Status,
     string CreatedBy, string SiteAccess, string Comments,
     SurveyPerson? ProjectManager, SurveyPerson[] Techs, SurveyPerson? SecondaryApprover,
-    SurveyPhase[] Phases, string? Region, string? ApproverComments, string? Location);
+    SurveyPhase[] Phases, string? Region, string? ApproverComments, string? Location,
+    DateTime? CreatedAtUtc, int PhaseCount, string? EarliestDueDate, string? LocationName, bool? IsMine);
