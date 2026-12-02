@@ -884,3 +884,16 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
 @media(max-width:700px){
   .page-editor.page-readonly .form .readonly-task-row{grid-template-columns:minmax(0,1fr)}
 }
+
+/* Explain the project modes and keep long combined project names readable. */
+.page-editor .general-info-scroll .project-mode-options{
+  display:grid;grid-template-columns:minmax(0,1fr);gap:9px;align-items:start;
+}
+.page-editor .project-mode-choice{display:grid;gap:3px;min-width:0}
+.page-editor .project-mode-choice > label{white-space:normal}
+.page-editor .project-mode-choice > span{padding-left:23px;color:#605e5c;font-size:12px;font-weight:400;line-height:1.4}
+.page-editor .project-combo .project-selected-chip{min-width:0;max-width:100%;height:auto}
+.page-editor .project-combo .project-selected-chip > span{
+  min-width:0;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.4;
+}
+.page-editor .project-combo .picker-option strong{white-space:normal;overflow-wrap:anywhere;line-height:1.45}
