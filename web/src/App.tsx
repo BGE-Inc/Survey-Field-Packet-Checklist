@@ -1576,7 +1576,7 @@ export default function App() {
   }, [matchingChecklists]);
   const statusFilters = useMemo(() => {
     const options = [
-      { key: '', label: 'All checklists', tone: 'all' },
+      { key: '', label: 'Open checklists', tone: 'all' },
       { key: 'pending', label: 'Pending Approval', tone: 'pending' },
       { key: 'changes', label: 'Pending Changes', tone: 'changes' }
     ];
@@ -1595,9 +1595,15 @@ export default function App() {
     for (const [key, label] of extras) options.push({ key, label, tone: 'neutral' });
     return options;
   }, [packets, status]);
-  const filtered = useMemo(() => matchingChecklists.filter(p =>
-    !status || checklistStatusKey(p.status) === status
-  ).sort((a, b) => {
+  // Completed work is available only through the explicit Complete filter.
+  const openChecklistCount = matchingChecklists.length - (statusCounts.get('complete') ?? 0);
+  const galleryTotal = packets.filter(p =>
+    (checklistStatusKey(p.status) === 'complete') === (status === 'complete')
+  ).length;
+  const filtered = useMemo(() => matchingChecklists.filter(p => {
+    const key = checklistStatusKey(p.status);
+    return status ? key === status : key !== 'complete';
+  }).sort((a, b) => {
     const aDate = Date.parse(a.createdAtUtc ?? '');
     const bDate = Date.parse(b.createdAtUtc ?? '');
     // Missing legacy timestamps sort last, irrespective of direction.
@@ -1804,7 +1810,7 @@ export default function App() {
             </footer>
           </div>
         </> : !selected ? <>
-          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{filtered.length} of {packets.length} checklists</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button className="home-secondary-button" onClick={() => void refresh()} disabled={loading}>Refresh</button></div></div>
+          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{filtered.length} of {galleryTotal} {status === 'complete' ? 'completed' : 'open'} checklists</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button className="home-secondary-button" onClick={() => void refresh()} disabled={loading}>Refresh</button></div></div>
           <div className="home-status-filters" role="group" aria-label="Filter checklists by status">
             {statusFilters.map(option => <button type="button" key={option.key}
               className={'home-status-filter home-status-' + option.tone + (status === option.key ? ' is-active' : '')}
@@ -1813,7 +1819,7 @@ export default function App() {
                 {option.key && <span className="home-status-filter-dot" aria-hidden="true"/>}
                 {option.label}
               </span>
-              <strong>{option.key ? statusCounts.get(option.key) ?? 0 : matchingChecklists.length}</strong>
+              <strong>{option.key ? statusCounts.get(option.key) ?? 0 : openChecklistCount}</strong>
             </button>)}
           </div>
           <section className="panel home-filter-panel">
@@ -1833,7 +1839,7 @@ export default function App() {
             </div>
           </section>
           <div className="list home-gallery checklist-gallery" role="region" aria-label="Field packet checklists" tabIndex={0}>{filtered.length === 0 ?
-            <p className="checklist-empty">{loading ? 'Loading…' : 'No checklists match your filters.'}</p> :
+            <p className="checklist-empty">{loading ? 'Loading…' : status === 'complete' ? 'No completed checklists match your filters.' : !status ? 'No open checklists match your filters. Select Complete to view completed requests.' : 'No checklists match your filters.'}</p> :
             filtered.map(p => {
               const canEdit = p.status.trim().toLowerCase() === 'pending changes';
               return <button type="button" className="item checklist-row" key={p.id}
