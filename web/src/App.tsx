@@ -1116,7 +1116,7 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, locatio
     {!loading && !listError && activeGlobalAdminCount === 1 && <div className="admin-protection" role="status">
       <AdminIcon name="shield" size={22}/><div><strong>Last Global Admin protected</strong><p>{protectedMessage}</p></div>
     </div>}
-    {notice && <FeedbackToast message={notice} onDismiss={() => setNotice('')}/>}}
+    {notice && <FeedbackToast message={notice} onDismiss={() => setNotice('')}/>}
     {listError && <div className="admin-error" role="alert">{listError}</div>}
     <section className="admin-directory" aria-label="Administrator assignments">
       <div className="admin-directory-header"><h2>Administrator assignments</h2><span>{loading || listError ? '—' : rows.length + ' total'}</span></div>
