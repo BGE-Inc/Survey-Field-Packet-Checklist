@@ -52,7 +52,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         int Id, string JobName, string ProjectNumber, string Status,
         string? SiteAccess, string? Comments, string? ProjectManagerNumber,
         string? SecondaryApproverNumber, string? TechNumbersJson, string? CreatedByNumber,
-        string? Region, string? ApproverComments);
+        string? Region, string? ApproverComments, string? Location);
 
     // These values are taken only from the API's validated Entra access token.
     // The SPA's displayed username is not an authenticated API identity claim.
@@ -257,7 +257,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             Person(row.ProjectManagerNumber, people),
             techNumbers.Select(n => Person(n, people)!).ToArray(),
             Person(row.SecondaryApproverNumber, people),
-            [], row.Region, row.ApproverComments);
+            [], row.Region, row.ApproverComments, row.Location);
     }
 
     private static async Task<List<StoredPacket>> ReadPacketRows(
@@ -267,7 +267,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         cmd.CommandText = """
             SELECT ID, JobName, ProjectNumber, Status, SiteAccess, Comments,
                    ProjectManagerNumber, SecondaryApproverNumber,
-                   TechNumbersJson, CreatedByNumber, Region, ApproverComments
+                   TechNumbersJson, CreatedByNumber, Region, ApproverComments, [Location]
             FROM dbo.Survey_FieldPacketChecklists
             WHERE (@ID IS NULL OR ID = @ID)
             ORDER BY ID DESC
@@ -280,7 +280,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 reader.GetInt32(0), DbString(reader, 1) ?? "", DbString(reader, 2) ?? "",
                 DbString(reader, 3) ?? "Unknown", DbString(reader, 4), DbString(reader, 5),
                 DbString(reader, 6), DbString(reader, 7), DbString(reader, 8), DbString(reader, 9),
-                DbString(reader, 10), DbString(reader, 11)));
+                DbString(reader, 10), DbString(reader, 11), DbString(reader, 12)));
         return result;
     }
 
@@ -398,6 +398,27 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         return regions;
     }
 
+    public async Task<object> ReadLocations(CancellationToken ct)
+    {
+        await using var connection = Connection();
+        await connection.OpenAsync(ct);
+        await using var command = new SqlCommand("""
+            SELECT UPPER(LTRIM(RTRIM([code]))) AS Code,
+                   MAX(LTRIM(RTRIM([locationName]))) AS Name
+            FROM [ukg].[Locations]
+            WHERE UPPER(LTRIM(RTRIM([regionCode]))) = N'SE'
+              AND NULLIF(LTRIM(RTRIM([code])), '') IS NOT NULL
+              AND NULLIF(LTRIM(RTRIM([locationName])), '') IS NOT NULL
+            GROUP BY UPPER(LTRIM(RTRIM([code])))
+            ORDER BY Name, Code
+            """, connection);
+        var locations = new List<object>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            locations.Add(new { code = reader.GetString(0), name = reader.GetString(1) });
+        return locations;
+    }
+
     // Compare-and-swap claim: only the original requester can submit or
     // resubmit a rejected checklist. Never reset an ambiguous dispatch.
     // The database marker prevents duplicate requests on concurrent calls.
@@ -490,6 +511,11 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             throw new ArgumentException("Job name or project number exceeds the SQL field length.");
         if (!new[] { "TXH", "TXN", "TXC", "SE" }.Contains(input.Region?.Trim().ToUpperInvariant()))
             throw new ArgumentException("Select a region: TXH, TXN, TXC, or SE.");
+        var location = string.Equals(input.Region?.Trim(), "SE", StringComparison.OrdinalIgnoreCase)
+            ? input.Location?.Trim().ToUpperInvariant() : null;
+        if (string.Equals(input.Region?.Trim(), "SE", StringComparison.OrdinalIgnoreCase) &&
+            (string.IsNullOrWhiteSpace(location) || location.Length > 50))
+            throw new ArgumentException("Select a Southeast location.");
         if (input.Phases is null || input.Phases.Count == 0 ||
             input.Phases.Any(phase => phase.PhaseId <= 0 ||
                 string.IsNullOrWhiteSpace(phase.Phase) || phase.Phase.Length > 255))
@@ -510,6 +536,18 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         try
         {
             var actor = await CurrentEmployeeNumber(connection, transaction, ct);
+            if (location is not null)
+            {
+                await using var locationCommand = new SqlCommand("""
+                    SELECT TOP (1) 1 FROM [ukg].[Locations]
+                    WHERE UPPER(LTRIM(RTRIM([regionCode]))) = N'SE'
+                      AND UPPER(LTRIM(RTRIM([code]))) = @Location
+                      AND NULLIF(LTRIM(RTRIM([locationName])), '') IS NOT NULL
+                    """, connection, transaction);
+                locationCommand.Parameters.Add("@Location", SqlDbType.NVarChar, 50).Value = location;
+                if (await locationCommand.ExecuteScalarAsync(ct) is null)
+                    throw new ArgumentException("Select a valid Southeast location.");
+            }
             var manager = await ResolveWritePerson(connection, transaction, input.ProjectManager, ct);
             var approver = input.SecondaryApprover is null ? null :
                 await ResolveWritePerson(connection, transaction, input.SecondaryApprover, ct);
@@ -544,14 +582,14 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
 
                 await using var cmd = new SqlCommand("""
                     UPDATE dbo.Survey_FieldPacketChecklists
-                    SET JobName = @Name, ProjectNumber = @Project, Region = @Region,
+                    SET JobName = @Name, ProjectNumber = @Project, Region = @Region, [Location] = @Location,
                         ProjectManagerNumber = @Manager, SecondaryApproverNumber = @Approver,
                         TechNumbersJson = @Techs, SiteAccess = @SiteAccess, Comments = @Comments,
                         ModifiedByNumber = @Actor, ModifiedAtUtc = SYSUTCDATETIME()
                     WHERE ID = @ID
                     """, connection, transaction);
                 cmd.Parameters.Add("@ID", SqlDbType.Int).Value = id.Value;
-                AddPacketValues(cmd, input, manager, approver, techJson, actor);
+                AddPacketValues(cmd, input, manager, approver, techJson, actor, location);
                 await cmd.ExecuteNonQueryAsync(ct);
                 savedId = id.Value;
             }
@@ -559,15 +597,15 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             {
                 await using var cmd = new SqlCommand("""
                     INSERT dbo.Survey_FieldPacketChecklists
-                        (JobName, ProjectNumber, Region, ProjectManagerNumber, SecondaryApproverNumber,
+                        (JobName, ProjectNumber, Region, [Location], ProjectManagerNumber, SecondaryApproverNumber,
                          TechNumbersJson, SiteAccess, Comments, Status, SubmittedAtUtc,
                          CreatedByNumber, ModifiedByNumber)
                     OUTPUT INSERTED.ID
-                    VALUES (@Name, @Project, @Region, @Manager, @Approver,
+                    VALUES (@Name, @Project, @Region, @Location, @Manager, @Approver,
                             @Techs, @SiteAccess, @Comments, 'Pending Approval',
                             SYSUTCDATETIME(), @Actor, @Actor)
                     """, connection, transaction);
-                AddPacketValues(cmd, input, manager, approver, techJson, actor);
+                AddPacketValues(cmd, input, manager, approver, techJson, actor, location);
                 savedId = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
             }
 
@@ -659,11 +697,12 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
 
     private static void AddPacketValues(
         SqlCommand cmd, PacketWrite input, string manager, string? approver,
-        string techsJson, string actor)
+        string techsJson, string actor, string? location)
     {
         cmd.Parameters.Add("@Name", SqlDbType.NVarChar, 255).Value = input.JobNames.Trim();
         cmd.Parameters.Add("@Project", SqlDbType.NVarChar, 50).Value = input.JobNumbers.Trim();
         cmd.Parameters.Add("@Region", SqlDbType.NVarChar, 100).Value = input.Region!.Trim().ToUpperInvariant();
+        cmd.Parameters.Add("@Location", SqlDbType.NVarChar, 50).Value = Db(location);
         cmd.Parameters.Add("@Manager", SqlDbType.NVarChar, 50).Value = manager;
         cmd.Parameters.Add("@Approver", SqlDbType.NVarChar, 50).Value = Db(approver);
         cmd.Parameters.Add("@Techs", SqlDbType.NVarChar, -1).Value = techsJson;
@@ -679,4 +718,4 @@ sealed record SurveyPhase(int PhaseId, string Phase, string DueDate, SurveyTask[
 sealed record SurveyPacket(int Id, string JobNames, string JobNumbers, string Status,
     string CreatedBy, string SiteAccess, string Comments,
     SurveyPerson? ProjectManager, SurveyPerson[] Techs, SurveyPerson? SecondaryApprover,
-    SurveyPhase[] Phases, string? Region, string? ApproverComments);
+    SurveyPhase[] Phases, string? Region, string? ApproverComments, string? Location);
