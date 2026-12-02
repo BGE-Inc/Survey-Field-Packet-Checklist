@@ -1418,6 +1418,7 @@ export default function App() {
                   <div className={'phase-top' + (projectMode === 'existing' && p.phase && p.phase !== OTHER_PHASE ? ' has-project-task' : '')}>
                     <div className="field" {...fieldValidation("phase-" + p.phaseId)}>
                       <label htmlFor={'phase-select-' + p.phaseId}>Phase *</label>
+                      <div className="phase-select-with-clear">
                       <select id={'phase-select-' + p.phaseId} value={phaseWaitingForProject || resolvingSavedProject ? '' : p.phase}
                         className={!p.phase || phaseWaitingForProject || resolvingSavedProject ? 'phase-select-placeholder' : undefined}
                         disabled={phaseSelectionDisabled}
@@ -1426,19 +1427,33 @@ export default function App() {
                         {p.phase && !availablePhases.includes(p.phase) && <option value={p.phase} disabled>{p.phase} (previous selection)</option>}
                         {availablePhases.map(option => <option key={option} value={option}>{option}</option>)}
                       </select>
+                      {p.phase && !phaseWaitingForProject && !resolvingSavedProject && <button type="button" className="phase-selection-clear"
+                        title="Clear phase selection" aria-label="Clear phase selection"
+                        onClick={() => {
+                          updatePhase(p.phaseId, { phase: '', task: null, phaseOther: null });
+                          document.getElementById('phase-select-' + p.phaseId)?.focus();
+                        }}>×</button>}
+                      </div>
                       {projectMode === 'existing' && projectPhaseError && <span className="region-field-error" role="alert">{projectPhaseError}</span>}
                     </div>
                     {projectMode === 'existing' && p.phase && p.phase !== OTHER_PHASE && <div className="field project-task-field" {...fieldValidation('project-task-' + p.phaseId)}>
                       <label htmlFor={'project-task-select-' + p.phaseId}>Task</label>
+                      <div className="phase-select-with-clear">
                       <select id={'project-task-select-' + p.phaseId} value={p.task ?? ''}
                         className={!p.task ? 'phase-select-placeholder' : undefined}
                         disabled={!projectTasksForPhase(p.phase, availableProjectTasks).length && !p.task}
-                        onChange={e => updatePhase(p.phaseId, { task: e.target.value === '__clear_project_task__' ? null : e.target.value || null })}>
+                        onChange={e => updatePhase(p.phaseId, { task: e.target.value || null })}>
                         <option value="" disabled hidden>{projectTasksLoading ? 'Loading tasks…' : projectTaskError ? 'Tasks unavailable' : projectTasksForPhase(p.phase, availableProjectTasks).length ? 'Select task (optional)' : 'No tasks available'}</option>
-                        {p.task && <option value="__clear_project_task__">Clear task selection</option>}
                         {p.task && !projectTasksForPhase(p.phase, availableProjectTasks).includes(p.task) && <option value={p.task} disabled>{p.task} (previous selection)</option>}
                         {projectTasksForPhase(p.phase, availableProjectTasks).map(option => <option key={option} value={option}>{option}</option>)}
                       </select>
+                      {p.task && <button type="button" className="phase-selection-clear"
+                        title="Clear task selection" aria-label="Clear task selection"
+                        onClick={() => {
+                          updatePhase(p.phaseId, { task: null });
+                          document.getElementById('project-task-select-' + p.phaseId)?.focus();
+                        }}>×</button>}
+                      </div>
                       {projectTaskError && <span className="region-field-error" role="alert">{projectTaskError}</span>}
                     </div>}
                     <label className="field">Due date
