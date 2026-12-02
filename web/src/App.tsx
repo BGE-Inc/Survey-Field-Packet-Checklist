@@ -28,8 +28,43 @@ function formatPhaseDate(value: string) {
     .format(new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))));
 }
 
-// Populate with the approved new-project phase names once supplied.
-const NEW_PROJECT_PHASES: string[] = [];
+// Approved standard phases for new projects. Other is appended to both project catalogs.
+const NEW_PROJECT_PHASES: string[] = [
+  "400 - Boundary Survey",
+  "401 - Boundary Verification",
+  "402 - Land Title Survey",
+  "403 - ALTA Survey",
+  "404 - Metes and Bounds Description",
+  "405 - Easement Description",
+  "406 - Easement Survey",
+  "407 - Right-of-Way Survey",
+  "408 - Political Boundary Map",
+  "409 - Form Survey",
+  "410 - Slab Survey",
+  "411 - Wetland Survey",
+  "412 - Survey Revisions",
+  "420 - Topographic and Tree Design Survey",
+  "421 - Topographic Survey",
+  "422 - Tree Survey",
+  "423 - LiDAR Topographic Survey",
+  "424 - Photogrammetry Topographic Survey",
+  "425 - Terrestrial Scanning",
+  "426 - SUE Survey",
+  "427 - As-built Survey",
+  "428 - As-built Verification Survey",
+  "429 - Completion Survey",
+  "430 - Impr Survey (aka Construction Survey)",
+  "431 - Hydrographic Survey",
+  "432 - Elevation Certificates",
+  "440 - Construction Staking",
+  "441 - Fill Staking",
+  "442 - Paving Staking",
+  "443 - Subdivision Layout",
+  "444 - Water, Sanitary and/or Drainage Staking",
+  "445 - Survey Control",
+  "470 - Professional Survey Review",
+  "471 - Title Review and Drafting"
+];
 const OTHER_PHASE = 'Other';
 const phaseDisplayName = (phase: Phase) => phase.phase === OTHER_PHASE ? phase.phaseOther?.trim() || OTHER_PHASE : phase.phase.trim();
 
@@ -1345,7 +1380,6 @@ export default function App() {
                       {projectMode === 'existing' && !phaseProjectNumber && <span className="muted">Select an existing project to load its phases.</span>}
                       {projectMode === 'existing' && projectPhasesLoading && <span className="muted" role="status">Loading project phases…</span>}
                       {projectMode === 'existing' && projectPhaseError && <span className="region-field-error" role="alert">{projectPhaseError}</span>}
-                      {projectMode === 'new' && !NEW_PROJECT_PHASES.length && <span className="muted">Standard new-project phases are not configured yet. Use Other.</span>}
                     </div>
                     <label className="field">Due date
                       <input type="date" value={p.dueDate} onChange={e => updatePhase(p.phaseId, { dueDate: e.target.value })}/>
