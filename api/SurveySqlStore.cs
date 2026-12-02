@@ -263,42 +263,50 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             currentEmployeeNumber is null ? null : string.Equals(row.CreatedByNumber?.Trim(), currentEmployeeNumber.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
+    private const string PacketColumns = """
+        c.ID, c.JobName, c.ProjectNumber, c.Status, c.SiteAccess, c.Comments,
+        c.ProjectManagerNumber, c.SecondaryApproverNumber,
+        c.TechNumbersJson, c.CreatedByNumber, c.Region, c.ApproverComments, c.[Location],
+        c.CreatedAtUtc, phaseStats.PhaseCount,
+        CONVERT(char(10), phaseStats.EarliestDueDate, 23) AS EarliestDueDate,
+        loc.LocationName
+        """;
+
+    private const string PacketSummaryJoins = """
+        OUTER APPLY (
+            SELECT COUNT(*) AS PhaseCount, MIN(p.DueDate) AS EarliestDueDate
+            FROM dbo.Survey_FieldPacketPhases AS p
+            WHERE p.ParentID = c.ID
+        ) AS phaseStats
+        OUTER APPLY (
+            SELECT MAX(l.locationName) AS LocationName
+            FROM ukg.Locations AS l
+            WHERE c.Region = 'SE' AND l.code = c.[Location] AND l.regionCode = 'SE'
+        ) AS loc
+        """;
+
+    private static StoredPacket ReadStoredPacket(SqlDataReader reader) =>
+        new(reader.GetInt32(0), DbString(reader, 1) ?? "", DbString(reader, 2) ?? "",
+            DbString(reader, 3) ?? "Unknown", DbString(reader, 4), DbString(reader, 5),
+            DbString(reader, 6), DbString(reader, 7), DbString(reader, 8), DbString(reader, 9),
+            DbString(reader, 10), DbString(reader, 11), DbString(reader, 12),
+            reader.IsDBNull(13) ? null : DateTime.SpecifyKind(reader.GetDateTime(13), DateTimeKind.Utc),
+            reader.GetInt32(14), DbString(reader, 15), DbString(reader, 16));
+
     private static async Task<List<StoredPacket>> ReadPacketRows(
-        SqlConnection connection, int? id, CancellationToken ct)
+        SqlConnection connection, int id, CancellationToken ct)
     {
         await using var cmd = connection.CreateCommand();
-        cmd.CommandText = """
-            SELECT c.ID, c.JobName, c.ProjectNumber, c.Status, c.SiteAccess, c.Comments,
-                   c.ProjectManagerNumber, c.SecondaryApproverNumber,
-                   c.TechNumbersJson, c.CreatedByNumber, c.Region, c.ApproverComments, c.[Location],
-                   c.CreatedAtUtc, phaseStats.PhaseCount,
-                   CONVERT(char(10), phaseStats.EarliestDueDate, 23) AS EarliestDueDate,
-                   loc.LocationName
+        cmd.CommandText = $"""
+            SELECT {PacketColumns}
             FROM dbo.Survey_FieldPacketChecklists AS c
-            OUTER APPLY (
-                SELECT COUNT(*) AS PhaseCount, MIN(p.DueDate) AS EarliestDueDate
-                FROM dbo.Survey_FieldPacketPhases AS p
-                WHERE p.ParentID = c.ID
-            ) AS phaseStats
-            OUTER APPLY (
-                SELECT MAX(l.locationName) AS LocationName
-                FROM ukg.Locations AS l
-                WHERE c.Region = 'SE' AND l.code = c.[Location] AND l.regionCode = 'SE'
-            ) AS loc
-            WHERE (@ID IS NULL OR c.ID = @ID)
-            ORDER BY c.CreatedAtUtc DESC, c.ID DESC
+            {PacketSummaryJoins}
+            WHERE c.ID = @ID
             """;
-        cmd.Parameters.Add("@ID", SqlDbType.Int).Value = id.HasValue ? (object)id.Value : DBNull.Value;
+        cmd.Parameters.Add("@ID", SqlDbType.Int).Value = id;
         var result = new List<StoredPacket>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
-            result.Add(new StoredPacket(
-                reader.GetInt32(0), DbString(reader, 1) ?? "", DbString(reader, 2) ?? "",
-                DbString(reader, 3) ?? "Unknown", DbString(reader, 4), DbString(reader, 5),
-                DbString(reader, 6), DbString(reader, 7), DbString(reader, 8), DbString(reader, 9),
-                DbString(reader, 10), DbString(reader, 11), DbString(reader, 12),
-                reader.IsDBNull(13) ? null : DateTime.SpecifyKind(reader.GetDateTime(13), DateTimeKind.Utc),
-                reader.GetInt32(14), DbString(reader, 15), DbString(reader, 16)));
+        while (await reader.ReadAsync(ct)) result.Add(ReadStoredPacket(reader));
         return result;
     }
 
@@ -310,18 +318,147 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         catch (InvalidOperationException) { return null; }
     }
 
-    public async Task<object> ReadPackets(CancellationToken ct)
+    private sealed record GalleryStatus(string Key, string Label, int Count);
+
+    public async Task<object> ReadPackets(
+        int page, int pageSize, string? search, string? createdBy, string? projectNumber,
+        string? status, string? sort, bool myChecklists, CancellationToken ct)
     {
+        page = Math.Max(1, page);
+        pageSize = pageSize is 10 or 25 or 50 or 100 ? pageSize : 25;
+        // Only this fixed, server-selected sort keyword is interpolated.
+        var direction = string.Equals(sort, "oldest", StringComparison.OrdinalIgnoreCase) ? "ASC" : "DESC";
         await using var connection = Connection();
         await connection.OpenAsync(ct);
-        var rows = await ReadPacketRows(connection, null, ct);
+        var currentEmployee = await TryCurrentEmployeeNumber(connection, ct);
+        await using var cmd = connection.CreateCommand();
+        // Materialize lightweight filter keys once. Counts and filter options
+        // are computed over the same list; phase aggregates and employee
+        // expansion are needed only for the requested page. Future regional
+        // authorization must constrain the initial checklist SELECT (and the
+        // separate detail/mutation endpoints), not only the page result.
+        cmd.CommandText = $"""
+            SET NOCOUNT ON;
+
+            SELECT c.ID, c.CreatedAtUtc, c.JobName, c.ProjectNumber,
+                   NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(50), c.CreatedByNumber))), '') AS CreatedByNumber,
+                   COALESCE(c.Status, 'Unknown') AS StatusLabel,
+                   CASE LOWER(LTRIM(RTRIM(COALESCE(c.Status, 'Unknown'))))
+                       WHEN 'pending approval' THEN 'pending'
+                       WHEN 'pending changes' THEN 'changes'
+                       WHEN 'approved' THEN 'approved'
+                       WHEN 'complete' THEN 'complete'
+                       WHEN 'completed' THEN 'complete'
+                       ELSE CONCAT('other:', LOWER(LTRIM(RTRIM(COALESCE(c.Status, 'Unknown')))))
+                   END AS StatusKey
+            INTO #GalleryBase
+            FROM dbo.Survey_FieldPacketChecklists AS c;
+
+            SELECT n.EmployeeNumber,
+                   COALESCE(NULLIF(LTRIM(RTRIM(e.fullName)), ''), n.EmployeeNumber) AS CreatorName
+            INTO #CreatorNames
+            FROM (SELECT DISTINCT CreatedByNumber AS EmployeeNumber
+                  FROM #GalleryBase WHERE CreatedByNumber IS NOT NULL) AS n
+            OUTER APPLY (
+                SELECT TOP (1) u.fullName
+                FROM ukg.Employee AS u
+                WHERE CONVERT(nvarchar(50), u.[number]) = n.EmployeeNumber
+                ORDER BY u.snapshotDate DESC
+            ) AS e;
+
+            SELECT b.ID, b.CreatedAtUtc, b.StatusKey
+            INTO #Matched
+            FROM #GalleryBase AS b
+            LEFT JOIN #CreatorNames AS n ON n.EmployeeNumber = b.CreatedByNumber
+            WHERE (@Search = '' OR CHARINDEX(LOWER(@Search),
+                       LOWER(CONCAT(COALESCE(b.JobName, ''), ' ', COALESCE(b.ProjectNumber, '')))) > 0)
+              AND (@CreatedBy = '' OR COALESCE(n.CreatorName, 'Not available') = @CreatedBy)
+              AND (@ProjectNumber = '' OR b.ProjectNumber = @ProjectNumber)
+              AND (@MyChecklists = 0 OR (@EmployeeNumber IS NOT NULL AND b.CreatedByNumber = @EmployeeNumber));
+
+            DECLARE @MatchingCount int = (
+                SELECT COUNT(*) FROM #Matched
+                WHERE (@Status = '' AND StatusKey <> 'complete') OR (@Status <> '' AND StatusKey = @Status)
+            );
+            DECLARE @LastPage int = CASE WHEN @MatchingCount = 0 THEN 1 ELSE ((@MatchingCount - 1) / @PageSize) + 1 END;
+            DECLARE @EffectivePage int = CASE WHEN @Page > @LastPage THEN @LastPage ELSE @Page END;
+            DECLARE @Offset int = (@EffectivePage - 1) * @PageSize;
+
+            SELECT @MatchingCount AS MatchingCount, @EffectivePage AS Page,
+                   (SELECT COUNT(*) FROM #GalleryBase WHERE StatusKey <> 'complete') AS OpenTotal,
+                   (SELECT COUNT(*) FROM #GalleryBase WHERE StatusKey = 'complete') AS CompleteTotal;
+
+            SELECT b.StatusKey, MIN(b.StatusLabel) AS StatusLabel,
+                   SUM(CASE WHEN m.ID IS NULL THEN 0 ELSE 1 END) AS MatchingCount
+            FROM #GalleryBase AS b LEFT JOIN #Matched AS m ON m.ID = b.ID
+            GROUP BY b.StatusKey
+            ORDER BY b.StatusKey;
+
+            SELECT DISTINCT COALESCE(n.CreatorName, 'Not available') AS CreatorName
+            FROM #GalleryBase AS b
+            LEFT JOIN #CreatorNames AS n ON n.EmployeeNumber = b.CreatedByNumber
+            ORDER BY CreatorName;
+
+            SELECT DISTINCT ProjectNumber FROM #GalleryBase
+            WHERE NULLIF(LTRIM(RTRIM(ProjectNumber)), '') IS NOT NULL
+            ORDER BY ProjectNumber;
+
+            ;WITH PageIds AS (
+                SELECT ID, CreatedAtUtc FROM #Matched
+                WHERE (@Status = '' AND StatusKey <> 'complete') OR (@Status <> '' AND StatusKey = @Status)
+                ORDER BY CASE WHEN CreatedAtUtc IS NULL THEN 1 ELSE 0 END,
+                         CreatedAtUtc {direction}, ID {direction}
+                OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY
+            )
+            SELECT {PacketColumns}
+            FROM PageIds AS pg
+            INNER JOIN dbo.Survey_FieldPacketChecklists AS c ON c.ID = pg.ID
+            {PacketSummaryJoins}
+            ORDER BY CASE WHEN pg.CreatedAtUtc IS NULL THEN 1 ELSE 0 END,
+                     pg.CreatedAtUtc {direction}, pg.ID {direction};
+            """;
+        cmd.Parameters.Add("@Page", SqlDbType.Int).Value = page;
+        cmd.Parameters.Add("@PageSize", SqlDbType.Int).Value = pageSize;
+        cmd.Parameters.Add("@Search", SqlDbType.NVarChar, -1).Value = search ?? "";
+        cmd.Parameters.Add("@CreatedBy", SqlDbType.NVarChar, -1).Value = createdBy ?? "";
+        cmd.Parameters.Add("@ProjectNumber", SqlDbType.NVarChar, -1).Value = projectNumber ?? "";
+        cmd.Parameters.Add("@Status", SqlDbType.NVarChar, -1).Value = status?.Trim().ToLowerInvariant() ?? "";
+        cmd.Parameters.Add("@MyChecklists", SqlDbType.Bit).Value = myChecklists;
+        cmd.Parameters.Add("@EmployeeNumber", SqlDbType.NVarChar, 50).Value = Db(currentEmployee);
+
+        int total, effectivePage, openTotal, completeTotal;
+        var statuses = new List<GalleryStatus>();
+        var creators = new List<string>();
+        var projects = new List<string>();
+        var rows = new List<StoredPacket>();
+        await using (var reader = await cmd.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct)) throw new InvalidOperationException("The checklist gallery did not return pagination metadata.");
+            total = reader.GetInt32(0);
+            effectivePage = reader.GetInt32(1);
+            openTotal = reader.GetInt32(2);
+            completeTotal = reader.GetInt32(3);
+            await reader.NextResultAsync(ct);
+            while (await reader.ReadAsync(ct))
+                statuses.Add(new GalleryStatus(reader.GetString(0), DbString(reader, 1)?.Trim() ?? "Unknown status", reader.GetInt32(2)));
+            await reader.NextResultAsync(ct);
+            while (await reader.ReadAsync(ct)) creators.Add(reader.GetString(0));
+            await reader.NextResultAsync(ct);
+            while (await reader.ReadAsync(ct)) projects.Add(reader.GetString(0));
+            await reader.NextResultAsync(ct);
+            while (await reader.ReadAsync(ct)) rows.Add(ReadStoredPacket(reader));
+        }
+
         var numbers = rows.SelectMany(row =>
             new[] { row.CreatedByNumber, row.ProjectManagerNumber, row.SecondaryApproverNumber }
                 .Concat(ParseNumbers(row.TechNumbersJson)));
         var people = await EmployeeDirectory(connection, numbers, ct);
-        var currentEmployee = await TryCurrentEmployeeNumber(connection, ct);
         var packets = rows.Select(row => AsPacket(row, people, currentEmployee)).ToArray();
-        return new { items = packets, count = packets.Length, readOnly = true };
+        return new {
+            items = packets, count = packets.Length, total, page = effectivePage, pageSize,
+            openTotal, completeTotal, statuses, creators, projects,
+            personalFilterAvailable = currentEmployee is not null, readOnly = true
+        };
     }
 
     public async Task<SurveyPacket?> ReadPacket(int id, CancellationToken ct)
