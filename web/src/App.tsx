@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
@@ -317,7 +317,7 @@ function Picker<T>({ label, options, selected, onChange, placeholder,
             onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>
             <strong>{option.label}</strong>{option.detail && <span>{option.detail}</span>}
           </div>) : <div className="picker-info">{emptyMessage}</div>}
-      </div>, document.body)}
+      </div>, root.current?.closest('dialog[open]') ?? document.body)}
   </div>;
 }
 
@@ -783,6 +783,26 @@ function ProjectCombo({ selected, query, options, loading, error, onQuery, onSel
 type SurveyAccess = { employeeNumber: string; role: string; isGlobalAdmin: boolean; adminRegions: string[] };
 type AdminAssignment = { id: number; employeeNumber: string; displayName: string; role: string; region: string | null; isActive: boolean };
 
+// Keep administrator icons local and use the shared BGE accent palette.
+type AdminIconName = 'shield' | 'building' | 'map' | 'lock' | 'search' | 'refresh' | 'edit' | 'plus' | 'back' | 'close' | 'users' | 'check';
+function AdminIcon({ name, size = 18 }: { name: AdminIconName; size?: number }) {
+  const paths: Record<AdminIconName, ReactNode> = {
+    shield: <><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></>,
+    building: <><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 21v-4h6v4M8 7h2m4 0h2M8 11h2m4 0h2"/></>,
+    map: <><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></>,
+    lock: <><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></>,
+    search: <><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></>,
+    refresh: <><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.2 7a7 7 0 0 1 11.9-1L20 12M4 12l1.9 6A7 7 0 0 0 17.8 17"/></>,
+    edit: <><path d="m15 5 4 4M4 20l4.5-1 12-12-4-4-12 12L4 20Z"/></>,
+    plus: <path d="M12 5v14M5 12h14"/>,
+    back: <path d="m12 5-7 7 7 7M5 12h14"/>,
+    close: <path d="m6 6 12 12M18 6 6 18"/>,
+    users: <><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 4v2"/></>,
+    check: <path d="m5 12 4 4L19 6"/>
+  };
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">{paths[name]}</svg>;
+}
+
 function AdminManagement({ token, regions, regionsLoading, regionsError, onBack, onChanged }: {
   token: () => Promise<string>; regions: { code: string; name: string }[];
   regionsLoading: boolean; regionsError: string;
@@ -791,24 +811,42 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
   const [rows, setRows] = useState<AdminAssignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [listError, setListError] = useState('');
+  const [formError, setFormError] = useState('');
+  const [notice, setNotice] = useState('');
   const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const [editing, setEditing] = useState<AdminAssignment | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [person, setPerson] = useState<Person[]>([]);
   const [role, setRole] = useState('RegionAdmin');
   const [region, setRegion] = useState('');
   const [active, setActive] = useState(true);
+  const drawer = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const saveLock = useRef(false);
+  const drawerId = useId();
   const activeGlobalAdminCount = new Set(rows
     .filter(row => row.isActive && row.role === 'GlobalAdmin')
     .map(row => row.employeeNumber.trim().toLowerCase())).size;
+  const regionalAssignments = rows.filter(row => row.isActive && row.role === 'RegionAdmin');
+  const regionalAdminCount = new Set(regionalAssignments.map(row => row.employeeNumber.trim().toLowerCase())).size;
+  const regionCount = new Set(regionalAssignments.map(row => row.region?.trim().toUpperCase()).filter(Boolean)).size;
   const isProtected = (row: AdminAssignment) =>
     row.isActive && row.role === 'GlobalAdmin' && activeGlobalAdminCount <= 1;
-  // Re-evaluate against the latest list in case permissions changed while
-  // the edit form was open. The API independently enforces this rule.
+  // Protection uses the full list, not the currently filtered rows.
   const currentEditing = editing ? rows.find(row => row.id === editing.id) : undefined;
   const editingProtected = Boolean(currentEditing && isProtected(currentEditing));
-  const protectedMessage = 'The last active Global Admin is protected. Add or activate another Global Admin before changing this assignment.';
+  const protectedMessage = 'Add or activate another Global Admin before changing this assignment.';
+  const regionLabel = (code: string | null) => {
+    if (!code) return 'All regions';
+    const name = regions.find(item => item.code === code)?.name;
+    return name ? code + ' — ' + name : code;
+  };
+  const roleLabel = (value: string) => value === 'GlobalAdmin' ? 'Global Admin' : 'Regional Admin';
+  const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map(word => word[0]?.toUpperCase()).join('') || '?';
   const request = async (path: string, init?: RequestInit) => {
     const response = await fetch(path, { ...init, cache: 'no-store',
       headers: { Authorization: 'Bearer ' + await token(), 'Content-Type': 'application/json' } });
@@ -819,65 +857,186 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
     return response.json();
   };
   const load = async () => {
-    setLoading(true); setError('');
-    try { setRows(await request('/api/admins')); }
-    catch (e) { setRows([]); setError(e instanceof Error ? e.message : 'Could not load administrators.'); }
+    setLoading(true); setListError('');
+    try {
+      const result = await request('/api/admins');
+      if (!Array.isArray(result)) throw new Error('The administrator API did not return a list.');
+      setRows(result as AdminAssignment[]);
+    }
+    catch (e) { setRows([]); setListError(e instanceof Error ? e.message : 'Could not load administrators.'); }
     finally { setLoading(false); }
   };
   useEffect(() => { void load(); }, []);
-  const start = (row: AdminAssignment | null) => {
-    if (row && isProtected(row)) { setError(protectedMessage); return; }
-    setEditing(row); setPerson([]); setRole(row?.role ?? 'RegionAdmin');
-    setRegion(row?.region ?? ''); setActive(row?.isActive ?? true); setFormOpen(true); setError('');
+  // Native modal dialog keeps the list visible but inert, traps keyboard
+  // focus, and prevents interaction with the page behind the drawer.
+  useEffect(() => {
+    const element = drawer.current;
+    if (!formOpen || !element) return;
+    if (!element.open) element.showModal();
+    closeButton.current?.focus();
+    const priorOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      if (element.open) element.close();
+      document.body.style.overflow = priorOverflow;
+      if (returnFocus.current?.isConnected) returnFocus.current.focus();
+    };
+  }, [formOpen]);
+
+  const dirty = editing
+    ? role !== editing.role || (role === 'RegionAdmin' ? region : null) !== editing.region || active !== editing.isActive
+    : person.length > 0 || role !== 'RegionAdmin' || region !== '' || !active;
+  const close = () => {
+    if (busy || saveLock.current) return;
+    if (dirty && !window.confirm('Discard your unsaved administrator assignment changes?')) return;
+    setFormOpen(false); setFormError('');
   };
+  const start = (row: AdminAssignment | null) => {
+    if (loading || busy || listError) return;
+    if (row && isProtected(row)) { setListError('The last active Global Admin is protected. ' + protectedMessage); return; }
+    returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setEditing(row); setPerson([]); setRole(row?.role ?? 'RegionAdmin');
+    setRegion(row?.region ?? ''); setActive(row?.isActive ?? true); setFormOpen(true); setFormError(''); setNotice('');
+  };
+  const employeeNumber = editing?.employeeNumber ?? person[0]?.number;
+  const selectedRegion = role === 'GlobalAdmin' ? null : region;
+  const duplicate = Boolean(employeeNumber && rows.some(row =>
+    row.id !== editing?.id && row.employeeNumber.trim().toLowerCase() === employeeNumber.trim().toLowerCase() &&
+    row.role === role && (row.region ?? null) === selectedRegion && (Boolean(editing) || row.isActive)));
+  const validRegion = role !== 'RegionAdmin' || (!regionsLoading && regions.some(item => item.code === region));
+  const saveDisabled = busy || loading || Boolean(listError) || editingProtected || Boolean(editing && !currentEditing) ||
+    !employeeNumber || !validRegion || duplicate;
   const save = async () => {
-    if (loading || busy) return;
-    if (editingProtected) { setError(protectedMessage); return; }
-    if (editing && !currentEditing) { setError('Refresh the administrator list and reopen the assignment before saving.'); return; }
-    const employeeNumber = editing?.employeeNumber ?? person[0]?.number;
-    if (!employeeNumber || (role === 'RegionAdmin' && !region)) {
-      setError('Select an employee and, for Regional Admin, a region.'); return;
-    }
-    setBusy(true); setError('');
+    if (saveLock.current || busy || loading) return;
+    if (editingProtected) { setFormError('The last active Global Admin is protected. ' + protectedMessage); return; }
+    if (editing && !currentEditing) { setFormError('Refresh the administrator list and reopen the assignment before saving.'); return; }
+    if (saveDisabled || !employeeNumber) return;
+    const existing = currentEditing;
+    const changes: string[] = [];
+    if (existing?.isActive && !active) changes.push('Deactivate this assignment and revoke the access granted by it.');
+    if (existing && existing.role !== role) changes.push('Change the role from ' + roleLabel(existing.role) + ' to ' + roleLabel(role) + '.');
+    if (existing && existing.role === 'RegionAdmin' && role === 'RegionAdmin' && existing.region !== region)
+      changes.push('Change regional access from ' + regionLabel(existing.region) + ' to ' + regionLabel(region) + '.');
+    if (!existing && role === 'GlobalAdmin' && active) changes.push('Grant full application access, including administrator management.');
+    if (existing && !existing.isActive && active && role === 'GlobalAdmin') changes.push('Reactivate full Global Admin access.');
+    if (changes.length && !window.confirm(changes.join('\n') + '\n\nContinue?')) return;
+    saveLock.current = true;
+    setBusy(true); setFormError('');
     try {
       await request('/api/admins' + (editing ? '/' + editing.id : ''), {
         method: editing ? 'PUT' : 'POST',
-        body: JSON.stringify({ employeeNumber, role, region: role === 'GlobalAdmin' ? null : region, isActive: active })
+        body: JSON.stringify({ employeeNumber, role, region: selectedRegion, isActive: active })
       });
-      setFormOpen(false); onChanged(); await load();
-    } catch (e) { setError(e instanceof Error ? e.message : 'Unable to save assignment.'); }
-    finally { setBusy(false); }
+      setFormOpen(false);
+      setNotice(editing ? 'Administrator assignment updated.' : 'Administrator assignment saved.');
+      onChanged(); await load();
+    } catch (e) { setFormError(e instanceof Error ? e.message : 'Unable to save assignment.'); }
+    finally { saveLock.current = false; setBusy(false); }
   };
-  const filtered = rows.filter(row => (row.displayName + ' ' + row.employeeNumber + ' ' + row.role + ' ' + (row.region ?? '')).toLowerCase().includes(search.toLowerCase()));
-  return <>
-    <div className="toolbar home-toolbar"><div><button className="home-secondary-button" onClick={onBack}>← Back to checklists</button><h1>Administrator Management</h1><p>Manage administrator roles and region assignments.</p></div>
-      <div className="toolbar"><button onClick={() => start(null)} disabled={busy || loading}>+ Add Admin</button><button className="home-secondary-button" onClick={() => { onChanged(); void load(); }} disabled={busy || loading}>Refresh</button></div></div>
-    <section className="panel"><div className="toolbar"><strong>{activeGlobalAdminCount} active Global {activeGlobalAdminCount === 1 ? 'Admin' : 'Admins'}</strong><span>{rows.filter(row => row.isActive && row.role === 'RegionAdmin').length} active Regional Admin assignments</span></div>
-      {!loading && activeGlobalAdminCount === 1 && <p className="muted" role="status">{protectedMessage}</p>}
+  const filtered = rows.filter(row =>
+    (!roleFilter || row.role === roleFilter) &&
+    (!statusFilter || (statusFilter === 'active' ? row.isActive : !row.isActive)) &&
+    (row.displayName + ' ' + row.employeeNumber + ' ' + roleLabel(row.role) + ' ' + row.role + ' ' + regionLabel(row.region))
+      .toLowerCase().includes(search.trim().toLowerCase()));
+  const hasFilters = Boolean(search || roleFilter || statusFilter);
+  const summary: { label: string; count: number; detail: string; icon: AdminIconName }[] = [
+    { label: 'Global Admins', count: activeGlobalAdminCount, detail: 'Full application access', icon: 'shield' },
+    { label: 'Regional Admins', count: regionalAdminCount, detail: regionalAssignments.length + ' active region assignment' + (regionalAssignments.length === 1 ? '' : 's'), icon: 'building' },
+    { label: 'Regions Covered', count: regionCount, detail: 'With an active Regional Admin', icon: 'map' }
+  ];
+  return <div className="admin-management">
+    <div className="admin-heading">
+      <button type="button" className="admin-back" onClick={onBack}><AdminIcon name="back" size={16}/> Back to checklists</button>
+      <div className="admin-title-row">
+        <div><h1>Administrator Management</h1><p>Manage application access and regional permissions.</p></div>
+        <button type="button" className="admin-primary" onClick={() => start(null)} disabled={busy || loading || Boolean(listError)}><AdminIcon name="plus"/> Add Admin</button>
+      </div>
+    </div>
+    <section className="admin-summary" aria-label="Administrator overview">
+      {summary.map(item => <div className="admin-stat" key={item.label}>
+        <div className="admin-stat-top"><span>{item.label}</span><span className="admin-stat-icon"><AdminIcon name={item.icon} size={20}/></span></div>
+        <strong>{loading || listError ? '—' : item.count}</strong><span className="admin-stat-detail">{item.detail}</span>
+      </div>)}
     </section>
-    {error && <p className="gallery-error" role="alert">{error}</p>}
-    {formOpen && <section className="panel"><h2>{editing ? 'Edit administrator assignment' : 'Add administrator assignment'}</h2>
-      <fieldset disabled={busy || loading || editingProtected} style={{ border: 0, padding: 0, margin: 0 }}>
-        {editing ? <p><strong>{editing.displayName}</strong> · {editing.employeeNumber}</p> : <PeoplePicker label="Employee" value={person} onChange={setPerson} token={token}/>}
-        <label className="field">Role<select value={role} onChange={event => setRole(event.target.value)}><option value="RegionAdmin">Regional Admin</option><option value="GlobalAdmin">Global Admin</option></select></label>
-        {role === 'RegionAdmin' && <label className="field">Region<select value={region}
-          disabled={regionsLoading || !regions.length} onChange={event => setRegion(event.target.value)}>
-          <option value="">{regionsLoading ? 'Loading regions…' : regionsError ? 'Regions unavailable' : 'Select region'}</option>
-          {regions.map(r => <option key={r.code} value={r.code}>{r.code} — {r.name}</option>)}
-        </select>{regionsError && <span className="region-field-error" role="alert">{regionsError} Select Refresh to try again.</span>}</label>}
-        <label><input type="checkbox" checked={active} onChange={event => setActive(event.target.checked)}/> Active assignment</label>
-        <p className="muted">Add a separate assignment for each region. Deactivate an assignment to revoke access.</p>
-      </fieldset>
-      <div className="toolbar"><button disabled={busy || loading || editingProtected || Boolean(editing && !currentEditing) || (role === 'RegionAdmin' && (regionsLoading || !regions.some(r => r.code === region)))} onClick={() => void save()}>{busy ? 'Saving…' : 'Save assignment'}</button><button className="home-secondary-button" disabled={busy} onClick={() => setFormOpen(false)}>Cancel</button></div>
-    </section>}
-    <section className="panel"><label className="field">Search administrators<input value={search} onChange={event => setSearch(event.target.value)} placeholder="Employee, number or region"/></label>
-      {loading ? <p role="status">Loading administrators…</p> : <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}><thead><tr>{['Employee','Role','Region','Status','Action'].map(title => <th key={title} style={{ padding: '12px 8px' }}>{title}</th>)}</tr></thead><tbody>
-        {filtered.map(row => <tr key={row.id} style={{ borderTop: '1px solid #dce3ea' }}><td style={{ padding: '12px 8px' }}><strong>{row.displayName}</strong><div className="muted">{row.employeeNumber}</div></td><td>{row.role === 'GlobalAdmin' ? 'Global Admin' : 'Regional Admin'}</td><td>{row.region ?? 'All regions'}</td><td>{row.isActive ? 'Active' : 'Inactive'}</td><td>{isProtected(row)
-          ? <span className="muted" title={protectedMessage}>Protected</span>
-          : <button className="home-secondary-button" disabled={busy || loading} onClick={() => start(row)}>Edit</button>}</td></tr>)}
-      </tbody></table>{filtered.length === 0 && <p>No matching administrator assignments.</p>}</div>}
+    {!loading && !listError && activeGlobalAdminCount === 1 && <div className="admin-protection" role="status">
+      <AdminIcon name="shield" size={22}/><div><strong>Last Global Admin protected</strong><p>{protectedMessage}</p></div>
+    </div>}
+    {notice && <div className="admin-success" role="status"><AdminIcon name="check"/><span>{notice}</span><button type="button" className="admin-icon-button" aria-label="Dismiss message" onClick={() => setNotice('')}><AdminIcon name="close" size={16}/></button></div>}
+    {listError && <div className="admin-error" role="alert">{listError}</div>}
+    <section className="admin-directory" aria-label="Administrator assignments">
+      <div className="admin-directory-header"><h2>Administrator assignments</h2><span>{loading || listError ? '—' : rows.length + ' total'}</span></div>
+      <div className="admin-filters">
+        <label className="field admin-search">Search administrators<div className="admin-search-control"><AdminIcon name="search" size={17}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Name, employee number or region"/></div></label>
+        <CatalogCombo label="Role" value={roleFilter} options={[{value: '', label: 'All roles'}, {value: 'GlobalAdmin', label: 'Global Admin'}, {value: 'RegionAdmin', label: 'Regional Admin'}]} placeholder="All roles" onChange={setRoleFilter}/>
+        <CatalogCombo label="Status" value={statusFilter} options={[{value: '', label: 'All statuses'}, {value: 'active', label: 'Active'}, {value: 'inactive', label: 'Inactive'}]} placeholder="All statuses" onChange={setStatusFilter}/>
+        <div className="admin-filter-actions">
+          {hasFilters && <button type="button" className="admin-text-button" onClick={() => { setSearch(''); setRoleFilter(''); setStatusFilter(''); }}>Clear</button>}
+          <button type="button" className="admin-icon-button admin-refresh" title="Refresh administrators" aria-label="Refresh administrators" onClick={() => { onChanged(); void load(); }} disabled={busy || loading}><AdminIcon name="refresh"/></button>
+        </div>
+      </div>
+      {loading ? <div className="admin-empty" role="status"><span className="attachment-loading-spinner" aria-hidden="true"/>Loading administrators…</div>
+        : listError ? <div className="admin-empty"><AdminIcon name="users" size={24}/><strong>Administrator list unavailable</strong><span>Use Refresh to try again.</span></div>
+        : filtered.length === 0 ? <div className="admin-empty"><AdminIcon name="users" size={26}/><strong>{hasFilters ? 'No matching assignments' : 'No administrator assignments'}</strong><span>{hasFilters ? 'Try another search or clear your filters.' : 'Select Add Admin to create an assignment.'}</span></div>
+        : <div className="admin-table-scroll"><table className="admin-table"><thead><tr>
+          <th scope="col">Employee</th><th scope="col">Role</th><th scope="col">Region</th><th scope="col">Status</th><th scope="col" className="admin-action-column">Action</th>
+        </tr></thead><tbody>
+          {filtered.map(row => <tr key={row.id} className={!row.isActive ? 'admin-row-inactive' : undefined}>
+            <td><div className="admin-employee"><span className="admin-avatar" aria-hidden="true">{initials(row.displayName)}</span><div><strong>{row.displayName}</strong><span>{row.employeeNumber}</span></div></div></td>
+            <td><span className={'admin-role-label' + (row.role === 'GlobalAdmin' ? ' admin-role-global' : '')}>{roleLabel(row.role)}</span></td>
+            <td>{regionLabel(row.region)}</td>
+            <td><span className={'admin-status' + (row.isActive ? ' admin-status-active' : '')}><span aria-hidden="true"/>{row.isActive ? 'Active' : 'Inactive'}</span></td>
+            <td className="admin-action-column">{isProtected(row)
+              ? <span className="admin-protected-label" title={protectedMessage}><AdminIcon name="lock" size={15}/> Protected</span>
+              : <button type="button" className="admin-edit" disabled={busy || loading} onClick={() => start(row)} aria-label={'Edit ' + row.displayName + ', ' + roleLabel(row.role) + ', ' + regionLabel(row.region)}><AdminIcon name="edit" size={16}/> Edit</button>}</td>
+          </tr>)}
+        </tbody></table></div>}
+      <footer className="admin-table-footer">{loading || listError ? 'Administrator assignments' : 'Showing ' + filtered.length + ' of ' + rows.length + ' administrator assignment' + (rows.length === 1 ? '' : 's')}</footer>
     </section>
-  </>;
+
+    {formOpen && <dialog ref={drawer} className="admin-drawer" aria-labelledby={drawerId}
+      onCancel={event => { event.preventDefault(); close(); }}
+      onClick={event => { if (event.target === event.currentTarget && (event.clientX < event.currentTarget.getBoundingClientRect().left || event.clientX > event.currentTarget.getBoundingClientRect().right)) close(); }}>
+      <div className="admin-drawer-shell">
+        <header className="admin-drawer-heading"><div><h2 id={drawerId}>{editing ? 'Edit administrator' : 'Add administrator'}</h2><p>{editing ? 'Update role, region and access status.' : 'Grant elevated access to a BGE employee.'}</p></div><button ref={closeButton} type="button" className="admin-icon-button" disabled={busy} onClick={close} aria-label="Close administrator drawer"><AdminIcon name="close" size={20}/></button></header>
+        <div className="admin-drawer-body">
+          {formError && <div className="admin-error" role="alert">{formError}</div>}
+          {editingProtected && <div className="admin-error" role="alert">The last active Global Admin is protected. {protectedMessage}</div>}
+          <fieldset className="admin-form-fields" disabled={busy || loading || editingProtected}>
+            <section className="admin-form-section">
+              {editing ? <><span className="admin-field-label">Employee</span><div className="admin-selected-employee admin-employee"><span className="admin-avatar" aria-hidden="true">{initials(editing.displayName)}</span><div><strong>{editing.displayName}</strong><span>{editing.employeeNumber}</span></div></div><p className="admin-hint">The employee cannot be changed on an existing assignment.</p></>
+                : <PeoplePicker label="Employee *" value={person} onChange={setPerson} token={token}/>}
+            </section>
+            <section className="admin-form-section">
+              <fieldset className="admin-role-options"><legend>Administrator role *</legend>
+                {([{ value: 'GlobalAdmin', title: 'Global Admin', detail: 'Full access to all regions and administrator management.', icon: 'shield' },
+                  { value: 'RegionAdmin', title: 'Regional Admin', detail: 'View and edit eligible checklists in an assigned region.', icon: 'building' }] as const).map(item =>
+                  <label key={item.value} className={'admin-role-option' + (role === item.value ? ' admin-role-selected' : '')}>
+                    <input type="radio" name={drawerId + '-role'} value={item.value} checked={role === item.value} onChange={() => { setRole(item.value); setFormError(''); }}/>
+                    <span className="admin-role-option-icon"><AdminIcon name={item.icon} size={20}/></span><span><strong>{item.title}</strong><small>{item.detail}</small></span>
+                  </label>)}
+              </fieldset>
+            </section>
+            {role === 'RegionAdmin' && <section className="admin-form-section">
+              <CatalogCombo label="Region *" value={region} options={regions.map(item => ({ value: item.code, label: regionLabel(item.code) }))}
+                onChange={setRegion} placeholder={regionsLoading ? 'Loading regions…' : regionsError ? 'Regions unavailable' : 'Select region'}
+                disabled={regionsLoading || !regions.length} loading={regionsLoading} error={regionsError}/>
+              {regionsError && <p className="admin-hint" role="alert">{regionsError} <button className="admin-text-button" type="button" onClick={onChanged}>Retry</button></p>}
+              <p className="admin-hint">Add a separate assignment for each region the employee administers.</p>
+            </section>}
+            <section className="admin-form-section admin-access-section">
+              <span className="admin-field-label">Access status</span>
+              <label className="admin-active-control"><input type="checkbox" checked={active} onChange={event => setActive(event.target.checked)}/><span><strong>Active assignment</strong><small>Deactivate to revoke access without deleting the assignment.</small></span></label>
+            </section>
+          </fieldset>
+          {duplicate && <div className="admin-error" role="alert">This administrator assignment already exists. Edit the existing assignment instead.</div>}
+        </div>
+        <footer className="admin-drawer-footer">
+          <button type="button" className="admin-secondary" disabled={busy} onClick={close}>Cancel</button>
+          <button type="button" className="admin-primary" disabled={saveDisabled} onClick={() => void save()}>{busy ? 'Saving…' : editing ? 'Save changes' : 'Add administrator'}</button>
+        </footer>
+      </div>
+    </dialog>}
+  </div>;
 }
 
 type ChecklistGalleryPage = {
@@ -1754,7 +1913,7 @@ export default function App() {
 
   return <>
     <header className="app-header"><div className="brand"><img className="brand-mark" src="/bge-logo.svg" alt="BGE" width={36} height={36}/><span>Survey Field Packet Checklist</span></div><span>{account?.username ?? 'Microsoft sign-in required'}</span></header>
-    <main className={account && draft ? 'page page-editor' : account && selected ? 'page page-editor page-readonly' : account ? 'page page-home' : 'page'}>
+    <main className={account && draft ? 'page page-editor' : account && selected ? 'page page-editor page-readonly' : account && adminScreen && access?.isGlobalAdmin ? 'page page-admin' : account ? 'page page-home' : 'page'}>
       {!account ? <section className="panel"><h1>Survey Field Packet Checklist</h1><p>Sign in to view survey checklists from Azure SQL.</p><button onClick={() => void instance.loginRedirect({ scopes })}>Sign in with Microsoft</button></section> : <>
         {error && <p role="alert" style={{ color: '#b42318' }}>{error}</p>}
         {approvalNotice && <div className={'approval-notice' + (approvalNoticeWarning ? ' approval-notice-warning' : '')}>
