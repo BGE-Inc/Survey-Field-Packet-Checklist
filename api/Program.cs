@@ -121,6 +121,13 @@ routes.MapGet("/regions", async (SurveySqlStore sql, CancellationToken ct) =>
     catch (SqlException) { return Results.Problem("Unable to load region options from vp.OrgMapping.", statusCode: 502); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
 });
+routes.MapGet("/project-phases", async (string? project, SurveySqlStore sql, CancellationToken ct) =>
+{
+    try { return Results.Ok(await sql.ReadProjectPhases(project, ct)); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (SqlException) { return Results.Problem("Unable to load project phases from dbo.PhaseSummary.", statusCode: 502); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+});
 routes.MapGet("/locations", async (SurveySqlStore sql, CancellationToken ct) =>
 {
     try { return Results.Ok(await sql.ReadLocations(ct)); }
@@ -274,7 +281,7 @@ sealed class ChecklistNotEditableException(string message) : Exception(message);
 sealed class PhaseDocumentCleanupException(string message, Exception inner) : Exception(message, inner);
 
 record TaskWrite(string Type, string SubType, string Notes);
-record PhaseWrite(int PhaseId, string Phase, string? DueDate, List<TaskWrite>? Tasks);
+record PhaseWrite(int PhaseId, string Phase, string? DueDate, List<TaskWrite>? Tasks, string? PhaseOther = null);
 record PersonWrite(int Id, string? DisplayName, string? Email, string? Number = null);
 record PacketWrite(string JobNames, string JobNumbers, string? SiteAccess, string? Comments, List<PhaseWrite> Phases,
     PersonWrite? ProjectManager, List<PersonWrite>? Techs, PersonWrite? SecondaryApprover, string? Region = null,
