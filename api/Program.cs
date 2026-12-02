@@ -139,24 +139,18 @@ routes.MapPut("/packets/{id:int}", async (int id, PacketWrite payload,
 {
     try
     {
-        // Never orphan documents by deleting their SQL phase rows.
-        foreach (var rowId in await sql.RemovedPhaseRowIds(
-            id, payload.Phases?.Select(phase => phase.PhaseId) ?? [], ct))
-        {
-            if (await documents.PhaseHasDocuments(rowId, ct))
-                return Results.Conflict(new {
-                    error = "A removed phase still has files in the SharePoint document library. " +
-                        "Remove its attachments and save first, then delete the phase."
-                });
-        }
-        return Results.Json(await sql.SavePacket(id, payload, ct));
+        return Results.Json(await sql.SavePacket(id, payload, ct, documents.RemovePhaseDocuments));
     }
+    catch (PhaseDocumentCleanupException ex) { return Results.Problem(ex.Message, statusCode: 502); }
     catch (ChecklistNotEditableException ex) { return Results.Conflict(new { error = ex.Message }); }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
-    catch (SqlException) { return Results.Problem("SQL rejected the checklist save.", statusCode: 502); }
+    catch (SqlException) { return Results.Problem(
+        payload.RemovedPhaseIds is { Count: > 0 }
+            ? "SQL could not confirm the checklist save. If phase cleanup began, some files may already be in the SharePoint recycle bin. Reopen the checklist or retry the save after verifying its status."
+            : "SQL rejected the checklist save.", statusCode: 502); }
     catch (HttpRequestException ex) { return Results.Problem(
-        "Unable to verify document-library files before deleting a phase.",
+        "Unable to complete document-library operations during the save.",
         statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
 // The SPA calls this ONLY after every attachment upload/delete has completed.
@@ -226,9 +220,10 @@ routes.MapGet("/packets/{id:int}/phases/{phaseId:int}/attachments",
 });
 routes.MapPut("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileName}",
     async (int id, int phaseId, string fileName, HttpRequest request,
-        SurveyDocumentLibrary library, CancellationToken ct) =>
+        SurveyDocumentLibrary library, SurveySqlStore sql, CancellationToken ct) =>
 {
-    try { return Results.Ok(await library.UploadAttachment(id, phaseId, fileName, request.Body, request.ContentLength, ct)); }
+    try { return Results.Ok(await sql.WithDocumentMutation(id,
+        token => library.UploadAttachment(id, phaseId, fileName, request.Body, request.ContentLength, token), ct)); }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (SqlException) { return Results.Problem("Unable to resolve the phase in SQL.", statusCode: 502); }
@@ -237,9 +232,17 @@ routes.MapPut("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileName}",
         statusCode: ex.StatusCode == HttpStatusCode.Forbidden ? 403 : 502); }
 });
 routes.MapDelete("/packets/{id:int}/phases/{phaseId:int}/attachments/{fileId}",
-    async (int id, int phaseId, string fileId, SurveyDocumentLibrary library, CancellationToken ct) =>
+    async (int id, int phaseId, string fileId, SurveyDocumentLibrary library, SurveySqlStore sql, CancellationToken ct) =>
 {
-    try { await library.DeleteAttachment(id, phaseId, fileId, ct); return Results.NoContent(); }
+    try
+    {
+        await sql.WithDocumentMutation(id, async token =>
+        {
+            await library.DeleteAttachment(id, phaseId, fileId, token);
+            return true;
+        }, ct);
+        return Results.NoContent();
+    }
     catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
     catch (SqlException) { return Results.Problem("Unable to resolve the phase in SQL.", statusCode: 502); }
@@ -262,12 +265,14 @@ app.MapFallbackToFile("index.html");
 app.Run();
 
 sealed class ChecklistNotEditableException(string message) : Exception(message);
+sealed class PhaseDocumentCleanupException(string message, Exception inner) : Exception(message, inner);
 
 record TaskWrite(string Type, string SubType, string Notes);
 record PhaseWrite(int PhaseId, string Phase, string? DueDate, List<TaskWrite>? Tasks);
 record PersonWrite(int Id, string? DisplayName, string? Email, string? Number = null);
 record PacketWrite(string JobNames, string JobNumbers, string? SiteAccess, string? Comments, List<PhaseWrite> Phases,
-    PersonWrite? ProjectManager, List<PersonWrite>? Techs, PersonWrite? SecondaryApprover, string? Region = null);
+    PersonWrite? ProjectManager, List<PersonWrite>? Techs, PersonWrite? SecondaryApprover, string? Region = null,
+    List<int>? RemovedPhaseIds = null);
 
 sealed class ProjectLookup(IConfiguration config)
 {

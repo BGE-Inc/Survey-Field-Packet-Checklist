@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { scopes } from './auth';
@@ -13,6 +13,49 @@ function checklistStatusTone(status: string) {
     case 'completed': return 'complete';
     default: return 'neutral';
   }
+}
+
+function StatusBadge({ status }: { status: string }) {
+  return <span className={'checklist-row-status checklist-status-' + checklistStatusTone(status)}>
+    <span className="checklist-status-dot" aria-hidden="true"/>{status || 'Unknown status'}
+  </span>;
+}
+
+function formatPhaseDate(value: string) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  if (!match) return value;
+  return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+    .format(new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))));
+}
+
+type ValidationIssue = { key: string; message: string; phaseId?: number };
+function validateChecklist(draft: Packet, regions: { code: string }[], differentApprover: boolean): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const add = (key: string, message: string, phaseId?: number) => issues.push({ key, message, phaseId });
+  if (!draft.jobNames.trim() || draft.jobNames.length > 255) add('job-name', 'Enter a job name (up to 255 characters).');
+  if (!draft.jobNumbers.trim() || draft.jobNumbers.length > 50) add('project-number', 'Enter or select a project number (up to 50 characters).');
+  if (!regions.some(region => region.code === draft.region)) add('region', 'Select a valid region.');
+  if (!draft.projectManager) add('manager', 'Select a project manager.');
+  if (differentApprover && !draft.secondaryApprover) add('approver', 'Select an approver.');
+  if (!draft.techs?.length) add('techs', 'Select at least one tech.');
+  if (!draft.phases.length) add('add-phase', 'Add at least one named phase.');
+  for (const phase of draft.phases) {
+    if (!phase.phase.trim() || phase.phase.length > 255) add('phase-' + phase.phaseId, 'Enter a phase name (up to 255 characters).', phase.phaseId);
+    if (phase.tasks.length > 100) add('tasks-' + phase.phaseId, 'A phase can have at most 100 tasks.', phase.phaseId);
+    for (const task of phase.tasks) {
+      if (!task.type.trim() || task.type.length > 200 || task.subType.length > 200 || task.notes.length > 4000)
+        add('task-' + phase.phaseId + '-' + task.id, 'Select a Type and check the task field lengths.', phase.phaseId);
+    }
+  }
+  return issues;
+}
+
+function PhaseSummary({ phase, attachmentCount }: { phase: Phase; attachmentCount?: number }) {
+  return <span className="phase-summary-metadata">
+    <span>{phase.tasks.length} {phase.tasks.length === 1 ? 'survey task' : 'survey tasks'}</span>
+    <span>{attachmentCount === undefined ? 'Attachments: —' : attachmentCount + (attachmentCount === 1 ? ' attachment' : ' attachments')}</span>
+    {phase.dueDate && <span>Due {formatPhaseDate(phase.dueDate)}</span>}
+  </span>;
 }
 
 function PeoplePicker({ label, multiple = false, value, onChange, token }: { label: string; multiple?: boolean; value: Person[]; onChange: (people: Person[]) => void; token: () => Promise<string> }) {
@@ -132,7 +175,7 @@ function StagedAttachmentLink({ file }: { file: File }) {
 }
 
 function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnstage,
-  pendingDeletes, onToggleDelete, saving, token, revision }: {
+  pendingDeletes, onToggleDelete, saving, token, revision, onCount }: {
   packetId: number;
   phaseId: number;
   canLoad: boolean;
@@ -144,13 +187,19 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
   saving: boolean;
   token: () => Promise<string>;
   revision: number;
+  onCount: (phaseId: number, count: number | undefined) => void;
 }) {
   const [files, setFiles] = useState<PhaseFile[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
+  const [filesReady, setFilesReady] = useState(false);
+  useEffect(() => {
+    onCount(phaseId, canLoad && !filesReady ? undefined : files.filter(file => !pendingDeletes.includes(file.id)).length + staged.length);
+  }, [phaseId, canLoad, filesReady, files, pendingDeletes, staged, onCount]);
 
   useEffect(() => {
+    setFilesReady(false);
     if (!canLoad) { setFiles([]); return; }
     const controller = new AbortController();
     const load = async () => {
@@ -162,7 +211,10 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
           headers: { Authorization: 'Bearer ' + auth }, signal: controller.signal
         });
         if (!response.ok) throw new Error('Unable to load existing attachments (HTTP ' + response.status + ')');
-        setFiles(await response.json() as PhaseFile[]);
+        const loaded = await response.json() as PhaseFile[];
+        if (controller.signal.aborted) return;
+        setFiles(loaded);
+        setFilesReady(true);
         setError('');
       } catch (e) {
         if (!controller.signal.aborted)
@@ -225,11 +277,13 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
   </div>;
 }
 
-function ReadOnlyPhaseAttachments({ packetId, phaseId, token }: {
+function ReadOnlyPhaseAttachments({ packetId, phaseId, token, onCount }: {
   packetId: number; phaseId: number; token: () => Promise<string>;
+  onCount: (phaseId: number, count: number | undefined) => void;
 }) {
   const [files, setFiles] = useState<PhaseFile[]>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  useEffect(() => { onCount(phaseId, state === 'ready' ? files.length : undefined); }, [phaseId, state, files, onCount]);
   useEffect(() => {
     const controller = new AbortController();
     const load = async () => {
@@ -241,7 +295,9 @@ function ReadOnlyPhaseAttachments({ packetId, phaseId, token }: {
           headers: { Authorization: 'Bearer ' + auth }, signal: controller.signal
         });
         if (!response.ok) throw new Error('Attachment load failed');
-        setFiles(await response.json() as PhaseFile[]);
+        const loaded = await response.json() as PhaseFile[];
+        if (controller.signal.aborted) return;
+        setFiles(loaded);
         setState('ready');
       } catch {
         if (!controller.signal.aborted) setState('error');
@@ -478,6 +534,39 @@ export default function App() {
   const newlyCreatedPayload = useRef<string | null>(null);
   const [error, setError] = useState('');
   const [approvalNotice, setApprovalNotice] = useState('');
+  const initialDraft = useRef<string>('');
+  const projectNumbersByMode = useRef({ existing: '', new: '' });
+  const saveLock = useRef(false);
+  const [validationAttempted, setValidationAttempted] = useState(false);
+  const [validationFocus, setValidationFocus] = useState<{ key: string } | null>(null);
+  const [attachmentCounts, setAttachmentCounts] = useState<Record<number, number | undefined>>({});
+  const reportAttachmentCount = useCallback((phaseId: number, count: number | undefined) => {
+    setAttachmentCounts(current => current[phaseId] === count ? current : { ...current, [phaseId]: count });
+  }, []);
+  const dirty = Boolean(draft && (JSON.stringify(draft) !== initialDraft.current ||
+    differentApprover !== Boolean(draft.secondaryApprover) ||
+    Object.values(stagedAttachments).some(files => files.length) ||
+    Object.values(queuedFileDeletes).some(files => files.length)));
+  const validationIssues = draft && validationAttempted ? validateChecklist(draft, regionOptions, differentApprover) : [];
+  const fieldIssue = (key: string) => validationIssues.find(issue => issue.key === key)?.message;
+  const fieldValidation = (key: string) => ({ 'data-validation-key': key, 'data-invalid': Boolean(fieldIssue(key)), 'aria-invalid': Boolean(fieldIssue(key)) || undefined, 'data-validation-message': fieldIssue(key) });
+  useEffect(() => {
+    if (!dirty && !saving) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty, saving]);
+  useEffect(() => {
+    if (!validationFocus) return;
+    const target = Array.from(document.querySelectorAll<HTMLElement>('[data-validation-key]'))
+      .find(element => element.dataset.validationKey === validationFocus.key);
+    if (!target) return;
+    target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    const control = target.matches('input,select,button,[role="combobox"]') ? target :
+      target.querySelector<HTMLElement>('input:not([type="hidden"]),select,[role="combobox"],button');
+    control?.focus({ preventScroll: true });
+  }, [validationFocus]);
+
 
   const accessToken = async () => {
     if (!account) throw new Error('Sign in with Microsoft to load DEV checklists.');
@@ -519,6 +608,7 @@ export default function App() {
   const open = async (packet: Packet) => {
     const requestId = ++openRequest.current;
     setDetailLoaded(false);
+    setAttachmentCounts({});
     setSelected(packet);
     setLoading(true);
     setError('');
@@ -576,7 +666,9 @@ export default function App() {
           headers: { Authorization: 'Bearer ' + token }, signal: controller.signal
         });
         if (!response.ok) throw new Error('Project lookup unavailable (HTTP ' + response.status + ')');
-        setProjectOptions(await response.json() as ProjectOption[]);
+        const options = await response.json() as ProjectOption[];
+        if (controller.signal.aborted) return;
+        setProjectOptions(options);
         setProjectLookupError('');
       } catch (e) {
         if (!controller.signal.aborted) { setProjectOptions([]); setProjectLookupError(e instanceof Error ? e.message : 'Project lookup failed'); }
@@ -584,10 +676,30 @@ export default function App() {
     }, 300);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [draft !== null, projectQuery, projectMode, account?.homeAccountId]);
+  // Resolve the saved number explicitly, rather than relying on the first 50 search results.
   useEffect(() => {
-    if (!draft?.id || projectModeTouched || projectLookupLoading || projectLookupError || !projectOptions.length) return;
-    if (projectOptions.some(p => p.projectNumber === draft.jobNumbers)) setProjectMode('existing');
-  }, [projectOptions, projectModeTouched, draft?.id, draft?.jobNumbers, projectLookupLoading, projectLookupError]);
+    if (!draft?.id || !draft.jobNumbers || projectModeTouched || !account) return;
+    const controller = new AbortController();
+    const number = draft.jobNumbers;
+    void (async () => {
+      try {
+        const token = await accessToken();
+        const response = await fetch('/api/projects?search=' + encodeURIComponent(number), {
+          headers: { Authorization: 'Bearer ' + token }, signal: controller.signal
+        });
+        if (!response.ok) return;
+        const options = await response.json() as ProjectOption[];
+        if (controller.signal.aborted) return;
+        if (options.some(option => option.projectNumber === number)) {
+          projectNumbersByMode.current = { existing: number, new: '' };
+          setProjectMode('existing');
+        } else {
+          projectNumbersByMode.current = { existing: '', new: number };
+        }
+      } catch { /* Preserve the saved number even when lookup is unavailable. */ }
+    })();
+    return () => controller.abort();
+  }, [draft?.id, draft?.jobNumbers, projectModeTouched, account?.homeAccountId]);
   useEffect(() => {
     if (!draft || !account) return;
     const controller = new AbortController();
@@ -672,7 +784,7 @@ export default function App() {
     } : null);
   const edit = (packet: Packet) => {
     setApprovalNotice('');
-    setCollapsedPhaseIds([]);
+    setCollapsedPhaseIds(packet.phases.slice(1).map(phase => phase.phaseId));
     newlyCreatedChecklistId.current = null;
     newlyCreatedPayload.current = null;
     setStagedAttachments({});
@@ -680,6 +792,11 @@ export default function App() {
     setAttachmentsRevision(0);
     setSaveProgress('');
     setDifferentApprover(Boolean(packet.secondaryApprover));
+    initialDraft.current = JSON.stringify(packet);
+    projectNumbersByMode.current = { existing: packet.jobNumbers, new: packet.jobNumbers };
+    setValidationAttempted(false);
+    setValidationFocus(null);
+    setAttachmentCounts({});
     setDraft(structuredClone(packet));
     setProjectQuery('');
     setProjectMode(packet.id ? 'new' : 'existing');
@@ -700,6 +817,24 @@ export default function App() {
         ? previous.filter(id => id !== fileId) : [...previous, fileId] };
     });
   const deletePhase = (phaseId: number) => {
+    const phase = draft?.phases.find(item => item.phaseId === phaseId);
+    if (!phase) return;
+    const isSaved = Boolean(selected?.phases.some(item => item.phaseId === phaseId));
+    const count = attachmentCounts[phaseId];
+    const stagedCount = stagedAttachments[phaseId]?.length ?? 0;
+    const savedCount = count === undefined ? undefined :
+      count - stagedCount + (queuedFileDeletes[phaseId]?.length ?? 0);
+    const attachmentSummary = savedCount === undefined
+      ? 'All saved SharePoint attachments for this phase'
+      : savedCount + (savedCount === 1 ? ' saved SharePoint attachment' : ' saved SharePoint attachments');
+    const message = 'Delete "' + (phase.phase.trim() || 'Untitled phase') + '"?\n\n' +
+      phase.tasks.length + (phase.tasks.length === 1 ? ' survey task' : ' survey tasks') +
+      (isSaved ? '\n' + attachmentSummary : '') +
+      (stagedCount ? '\n' + stagedCount + ' queued file(s) will be discarded.' : '') +
+      (isSaved ? '\n\nThe phase and its saved attachments will be removed only when you save or resubmit. Cancel the checklist before saving to keep them.' :
+        '\n\nThis phase has not been saved. No stored records or files will be deleted.');
+    if (!window.confirm(message)) return;
+    setError('');
     setCollapsedPhaseIds(ids => ids.filter(id => id !== phaseId));
     setDraft(current => current ? { ...current, phases: current.phases.filter(p => p.phaseId !== phaseId) } : null);
     setStagedAttachments(current => {
@@ -709,25 +844,36 @@ export default function App() {
       const result = { ...current }; delete result[phaseId]; return result;
     });
   };
+  const switchProjectMode = (mode: 'existing' | 'new') => {
+    if (!draft || mode === projectMode) return;
+    projectNumbersByMode.current[projectMode] = draft.jobNumbers;
+    setProjectMode(mode);
+    setProjectModeTouched(true);
+    setProjectQuery('');
+    setProjectOptions([]);
+    setProjectLookupError('');
+    setProjectLookupLoading(false);
+    updateDraft({ jobNumbers: projectNumbersByMode.current[mode] });
+  };
+  const changeProjectNumber = (number: string) => {
+    setProjectModeTouched(true);
+    projectNumbersByMode.current[projectMode] = number;
+    updateDraft({ jobNumbers: number });
+  };
   const updateDraft = (changes: Partial<Packet>) => setDraft(current => current ? { ...current, ...changes } : null);
   const updatePhase = (phaseId: number, changes: Partial<Phase>) =>
     setDraft(current => current ? { ...current, phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, ...changes } : p) } : null);
-  const save = async () => {
-    if (!draft || saving) return;
-    if (!draft.jobNames.trim() || !draft.jobNumbers.trim()) {
-      setError('Job name and project number are required.'); return;
-    }
-    if (!regionOptions.some(option => option.code === draft.region)) {
-      setError('Select a valid region (TXH, TXN, TXC, or SE).'); return;
-    }
-    if (!draft.projectManager || !(draft.techs?.length) || (differentApprover && !draft.secondaryApprover)) {
-      setError('Project Manager, Techs, and any separate Approver are required.'); return;
-    }
-    if (draft.phases.some(p => !p.phase.trim())) {
-      setError('Every phase needs a name.'); return;
-    }
-    if (draft.phases.some(p => p.tasks.some(t => !t.type.trim()))) {
-      setError('Choose or enter a Type for every survey row.'); return;
+  const save = async (submitForApproval = true) => {
+    if (!draft || saving || saveLock.current) return;
+    setValidationAttempted(true);
+    const issues = validateChecklist(draft, regionOptions, differentApprover);
+    if (issues.length) {
+      const first = issues[0];
+      setError(first.message);
+      if (first.phaseId !== undefined)
+        setCollapsedPhaseIds(draft.phases.filter(phase => phase.phaseId !== first.phaseId).map(phase => phase.phaseId));
+      setValidationFocus({ key: first.key });
+      return;
     }
     const pendingFiles = draft.phases.flatMap(phase =>
       (stagedAttachments[phase.phaseId] ?? []).map(item => ({ phaseId: phase.phaseId, ...item })));
@@ -736,10 +882,14 @@ export default function App() {
       setError('One or more attachments are invalid. Each file must be under 25 MB with an allowed file name.');
       return;
     }
+    saveLock.current = true;
     setSaving(true);
     setSaveProgress('Saving checklist and phases…');
     setError('');
+    const removedPhaseIds = selected?.id === draft.id ? selected.phases
+      .filter(phase => !draft.phases.some(current => current.phaseId === phase.phaseId)).map(phase => phase.phaseId) : [];
     const payloadJson = JSON.stringify({
+      removedPhaseIds,
       jobNames: draft.jobNames, jobNumbers: draft.jobNumbers, region: draft.region,
       siteAccess: draft.siteAccess, comments: draft.comments,
       projectManager: draft.projectManager ?? null,
@@ -754,6 +904,7 @@ export default function App() {
     if (completingInitialUpload && newlyCreatedPayload.current !== payloadJson) {
       setError('This checklist was already saved as Pending Approval. Changes to fields or phases are locked. ' +
         'Undo those edits to finish uploading remaining attachments, or have the status changed to Pending Changes.');
+      saveLock.current = false;
       setSaving(false);
       setSaveProgress('');
       return;
@@ -762,7 +913,7 @@ export default function App() {
     let checklistSaved = completingInitialUpload;
     try {
       const token = await accessToken();
-      const fileChanges = pendingFiles.length +
+      const fileChanges = removedPhaseIds.length + pendingFiles.length +
         draft.phases.reduce((count, phase) => count + (queuedFileDeletes[phase.phaseId]?.length ?? 0), 0);
       if (fileChanges) {
         // Check document-library access before creating the SQL checklist,
@@ -779,6 +930,7 @@ export default function App() {
         }
       }
       if (!completingInitialUpload) {
+        if (removedPhaseIds.length) setSaveProgress('Removing deleted phases and their SharePoint attachments…');
         const response = await fetch('/api/packets' + (draft.id ? '/' + draft.id : ''), {
           method: draft.id ? 'PUT' : 'POST',
           headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
@@ -851,7 +1003,7 @@ export default function App() {
       // Handoff intentionally happens after every upload and delete has
       // returned successfully; SQL saves alone never start the approval flow.
       let handoffNotice = '';
-      if (!draft.id || completingInitialUpload) {
+      if (submitForApproval) {
         setSaveProgress('Submitting saved checklist for approval…');
         try {
           const response = await fetch('/api/packets/' + savedChecklistId + '/submit', {
@@ -880,8 +1032,7 @@ export default function App() {
             'Ask an administrator to inspect Power Automate before retrying.';
         }
       } else {
-        handoffNotice = 'Checklist #' + savedChecklistId +
-          ' was updated. Approval resubmission will be configured separately.';
+        handoffNotice = 'Checklist #' + savedChecklistId + ' was updated and remains Pending Changes. No approval was sent.';
       }
       setAttachmentsRevision(value => value + 1);
       setStagedAttachments({});
@@ -899,9 +1050,10 @@ export default function App() {
       setError(checklistSaved
         ? 'Checklist #' + savedChecklistId +
           ' and its phases were saved, but an attachment operation failed. ' +
-          message + ' Your remaining files are still queued. Click Save Checklist to retry.'
+          message + ' Your remaining files are still queued. Use the submit button to retry the remaining operations.'
         : message);
     } finally {
+      saveLock.current = false;
       setSaving(false);
       setSaveProgress('');
     }
@@ -926,27 +1078,33 @@ export default function App() {
         {loading && <p role="status">Loading survey data…</p>}
 
         {draft ? <>
-          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Cancel</button><h1>{draft.id ? 'Checklist #' + draft.id + ' — Pending Changes' : 'New Field Packet Checklist'}</h1></div>
+          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { if (dirty && !window.confirm('Discard unsaved changes and queued files?')) return; openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Cancel</button><h1>{draft.id ? 'Checklist #' + draft.id : 'New Field Packet Checklist'}</h1>{draft.id > 0 && <StatusBadge status={draft.status}/>}</div>
           <div className="form">
-            <section className="panel general-info-panel">
+            <section className="panel general-info-panel" inert={saving}>
               <h2>General Information</h2>
               <div className="general-info-scroll" role="region" aria-label="General information fields" tabIndex={0}>
-              <label className="field">Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
+              {draft.id > 0 && draft.status.trim().toLowerCase() === 'pending changes' && <section className="approver-feedback" aria-labelledby="approver-feedback-heading">
+                <h3 id="approver-feedback-heading">Approver Comments</h3>
+                <p>{draft.approverComments?.trim() || 'No comments provided by the approver.'}</p>
+              </section>}
+              <label className="field" {...fieldValidation("job-name")}>Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
               <fieldset className="project-mode">
                 <legend>Project *</legend>
                 <div className="project-mode-options">
-                  <label><input type="radio" name="projectMode" checked={projectMode === 'existing'} onChange={() => { setProjectMode('existing'); setProjectModeTouched(true); setProjectQuery(''); setProjectOptions([]); updateDraft({ jobNumbers: '' }); }} /> Existing Project</label>
-                  <label><input type="radio" name="projectMode" checked={projectMode === 'new'} onChange={() => { setProjectMode('new'); setProjectModeTouched(true); setProjectQuery(''); setProjectOptions([]); updateDraft({ jobNumbers: '' }); }} /> New Project</label>
+                  <label><input type="radio" name="projectMode" checked={projectMode === 'existing'} onChange={() => switchProjectMode('existing')} /> Existing Project</label>
+                  <label><input type="radio" name="projectMode" checked={projectMode === 'new'} onChange={() => switchProjectMode('new')} /> New Project</label>
                 </div>
               </fieldset>
               <div className="general-project-region-row">
+                <div {...fieldValidation('project-number')}>
                 {projectMode === 'existing'
                   ? <ProjectCombo selected={draft.jobNumbers} query={projectQuery} options={projectOptions}
                       loading={projectLookupLoading} error={projectLookupError}
-                      onQuery={setProjectQuery} onSelect={number => updateDraft({ jobNumbers: number })}/>
+                      onQuery={setProjectQuery} onSelect={changeProjectNumber}/>
                   : <label className="field">Project Number *<input value={draft.jobNumbers}
-                      onChange={e => updateDraft({ jobNumbers: e.target.value })} placeholder="Enter project number"/></label>}
-                <div className="field region-field">
+                      onChange={e => changeProjectNumber(e.target.value)} placeholder="Enter project number"/></label>}
+                </div>
+                <div className="field region-field" {...fieldValidation('region')}>
                   <label htmlFor="field-packet-region">Region *</label>
                   <div className="region-select-control">
                     {draft.region && regionOptions.some(option => option.code === draft.region)
@@ -969,13 +1127,13 @@ export default function App() {
                   {regionOptionsError && <span className="region-field-error" role="alert">{regionOptionsError}</span>}
                 </div>
               </div>
-              <PeoplePicker label="Project Manager *" value={draft.projectManager ? [draft.projectManager] : []} onChange={people => updateDraft({ projectManager: people[0] ?? null })} token={accessToken} />
+              <div {...fieldValidation("manager")}><PeoplePicker label="Project Manager *" value={draft.projectManager ? [draft.projectManager] : []} onChange={people => updateDraft({ projectManager: people[0] ?? null })} token={accessToken} /></div>
               <label className="approver-toggle"><input type="checkbox" checked={differentApprover}
                 onChange={e => { setDifferentApprover(e.target.checked); if (!e.target.checked) updateDraft({ secondaryApprover: null }); }} />
                 <span>Use a different approver than the project surveyor</span>
               </label>
-              {differentApprover && <PeoplePicker label="Approver *" value={draft.secondaryApprover ? [draft.secondaryApprover] : []} onChange={people => updateDraft({ secondaryApprover: people[0] ?? null })} token={accessToken} />}
-              <PeoplePicker label="Techs *" multiple value={draft.techs ?? []} onChange={people => updateDraft({ techs: people })} token={accessToken} />
+              {differentApprover && <div {...fieldValidation("approver")}><PeoplePicker label="Approver *" value={draft.secondaryApprover ? [draft.secondaryApprover] : []} onChange={people => updateDraft({ secondaryApprover: people[0] ?? null })} token={accessToken} /></div>}
+              <div {...fieldValidation("techs")}><PeoplePicker label="Techs *" multiple value={draft.techs ?? []} onChange={people => updateDraft({ techs: people })} token={accessToken} /></div>
               <div className="general-notes-row">
                 <label className="field">Site Access<textarea rows={3} value={draft.siteAccess ?? ''}
                   onChange={e => updateDraft({ siteAccess: e.target.value })} placeholder="Site instructions, access details…"/></label>
@@ -984,14 +1142,14 @@ export default function App() {
               </div>
               </div>
             </section>
-            <section className="panel phase-panel">
+            <section className="panel phase-panel" inert={saving}>
               <div className="toolbar phase-panel-heading">
                 <div className="phase-panel-title">
                   <h2>Phases</h2>
                   <span className="phase-total-count">{draft.phases.length}</span>
                 </div>
-                <button type="button" onClick={() => {
-                  const nextPhaseId = Math.max(0, ...draft.phases.map(p => p.phaseId)) + 1;
+                <button type="button" {...fieldValidation("add-phase")} onClick={() => {
+                  const nextPhaseId = Math.max(0, ...draft.phases.map(p => p.phaseId), ...(selected?.phases.map(p => p.phaseId) ?? [])) + 1;
                   setCollapsedPhaseIds(draft.phases.map(p => p.phaseId));
                   updateDraft({ phases: [...draft.phases, {
                     phaseId: nextPhaseId,
@@ -1020,11 +1178,11 @@ export default function App() {
                     aria-expanded={!collapsedPhaseIds.includes(p.phaseId)}
                     aria-controls={'phase-content-' + p.phaseId}
                     onClick={() => setCollapsedPhaseIds(ids => ids.includes(p.phaseId)
-                      ? ids.filter(id => id !== p.phaseId) : [...ids, p.phaseId])}>
+                      ? draft.phases.filter(phase => phase.phaseId !== p.phaseId).map(phase => phase.phaseId) : [...ids, p.phaseId])}>
                     <span className="phase-card-name">{p.phase.trim() || 'Untitled phase'}</span>
                     <span className="phase-card-summary">
-                      {p.tasks.length} {p.tasks.length === 1 ? 'survey task' : 'survey tasks'}
-                      {p.dueDate ? ' · Due ' + p.dueDate : ''}
+                      <PhaseSummary phase={p} attachmentCount={attachmentCounts[p.phaseId]}/>
+                      {validationIssues.some(issue => issue.phaseId === p.phaseId) && <span className="phase-validation-note"> · Needs attention</span>}
                     </span>
                   </button>
                   <div className="phase-card-tools">
@@ -1032,7 +1190,7 @@ export default function App() {
                       aria-label={collapsedPhaseIds.includes(p.phaseId) ? 'Expand phase ' + p.phaseId : 'Collapse phase ' + p.phaseId}
                       aria-expanded={!collapsedPhaseIds.includes(p.phaseId)}
                       onClick={() => setCollapsedPhaseIds(ids => ids.includes(p.phaseId)
-                        ? ids.filter(id => id !== p.phaseId) : [...ids, p.phaseId])}>
+                        ? draft.phases.filter(phase => phase.phaseId !== p.phaseId).map(phase => phase.phaseId) : [...ids, p.phaseId])}>
                       <span aria-hidden="true">{collapsedPhaseIds.includes(p.phaseId) ? '▾' : '▴'}</span>
                     </button>
                     <button type="button" className="phase-card-delete"
@@ -1043,7 +1201,7 @@ export default function App() {
                 <div className="phase-card-body" id={'phase-content-' + p.phaseId}
                   hidden={collapsedPhaseIds.includes(p.phaseId)}>
                   <div className="phase-top">
-                    <label className="field">Phase name *
+                    <label className="field" {...fieldValidation("phase-" + p.phaseId)}>Phase name *
                       <input value={p.phase} onChange={e => updatePhase(p.phaseId, { phase: e.target.value })}
                         placeholder="Enter phase name"/>
                     </label>
@@ -1055,19 +1213,16 @@ export default function App() {
                     <div className="phase-task-header">
                       <div className="phase-task-title">
                         <h3>Survey tasks</h3>
-                        <span>{p.tasks.length ? p.tasks.length + ' added' : 'Define the work for this phase'}</span>
+                        
                       </div>
-                      <button type="button" onClick={() => addSurveyTask(p.phaseId)}>+ Add task</button>
+                      <button type="button" {...fieldValidation("tasks-" + p.phaseId)} disabled={p.tasks.length >= 100} onClick={() => addSurveyTask(p.phaseId)}>+ Add task</button>
                     </div>
-                    {p.tasks.length > 0 && <div className="phase-task-columns" aria-hidden="true">
-                      <span>Type</span><span>Sub type</span><span>Notes</span><span></span>
-                    </div>}
                     {p.tasks.length === 0
                       ? <div className="phase-task-empty">
                           <span className="phase-task-empty-icon" aria-hidden="true">+</span>
                           <span>No tasks yet. Select <strong>Add task</strong> to get started.</span>
                         </div>
-                      : p.tasks.map(task => <div className="phase-task-row" key={task.id}>
+                      : p.tasks.map((task, taskIndex) => <div className="phase-task-row" key={task.id} {...fieldValidation("task-" + p.phaseId + "-" + task.id)}>
                     <div className="phase-task-input">
                       <CatalogCombo label="Type" value={task.type}
                         options={task.type && !taskOptions.types.includes(task.type)
@@ -1085,7 +1240,7 @@ export default function App() {
                     <label className="field phase-task-input"><span className="phase-mobile-label">Notes</span>
                       <input placeholder="Enter notes" value={task.notes} onChange={e => updateSurveyTask(p.phaseId, task.id, { notes: e.target.value })}/>
                     </label>
-                    <button type="button" className="phase-icon-button" aria-label={'Delete survey type row'} title="Delete Type"
+                    <button type="button" className="phase-icon-button" aria-label={'Delete task ' + (taskIndex + 1)} title="Delete task"
                       onClick={() => deleteSurveyTask(p.phaseId, task.id)}>✕</button>
                   </div>)}
                   </div>
@@ -1093,20 +1248,25 @@ export default function App() {
                     canLoad={draft.id > 0 && Boolean(selected?.phases.some(previous => previous.phaseId === p.phaseId))}
                     staged={stagedAttachments[p.phaseId] ?? []} onStage={queueFiles} onUnstage={unqueueFile}
                     pendingDeletes={queuedFileDeletes[p.phaseId] ?? []} onToggleDelete={toggleFileRemoval}
-                    saving={saving} token={accessToken} revision={attachmentsRevision}/>
+                    saving={saving} token={accessToken} revision={attachmentsRevision} onCount={reportAttachmentCount}/>
                 </div>
               </div>)}
               </div>
             </section>
             <footer className="checklist-form-footer">
               <div className="checklist-form-footer-copy">
-                <strong>{draft.id ? 'Save changes' : 'Save new checklist'}</strong>
-                <span>Save everything together: checklist details, phases, survey tasks, and queued attachments.</span>
+                <strong>Save your checklist</strong>
+                <span>{draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save your changes without submitting, or save and send the checklist back to the approver.' : 'Save the checklist, phases and attachments, then send it for approval.'}</span>
+                {selected?.id === draft.id && selected.phases.some(phase => !draft.phases.some(current => current.phaseId === phase.phaseId)) &&
+                  <span className="phase-deletion-notice">Removed phases and their saved attachments will be deleted when you save or resubmit.</span>}
                 {saveProgress && <span className="checklist-form-progress" role="status">{saveProgress}</span>}
                 {error && <span className="checklist-form-footer-error" role="alert">{error}</span>}
               </div>
+              <div className="checklist-footer-actions">
+                {draft.id > 0 && draft.status.trim().toLowerCase() === 'pending changes' && <button type="button" className="checklist-save-secondary" disabled={saving} onClick={() => void save(false)}>Save Changes Only</button>}
               <button type="button" className="checklist-save-button" disabled={saving}
-                onClick={() => void save()}>{saving ? 'Saving…' : 'Save Checklist'}</button>
+                onClick={() => void save()}>{saving ? 'Processing…' : draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save & Resubmit for Approval' : 'Save & Submit for Approval'}</button>
+              </div>
             </footer>
           </div>
         </> : !selected ? <>
@@ -1147,10 +1307,7 @@ export default function App() {
                   </span>
                 </span>
                 <span className="checklist-row-end">
-                  <span className={'checklist-row-status checklist-status-' + checklistStatusTone(p.status)}>
-                    <span className="checklist-status-dot" aria-hidden="true"/>
-                    {p.status || 'Unknown status'}
-                  </span>
+                  <StatusBadge status={p.status}/>
                   <span className="checklist-row-action">{canEdit ? 'Edit checklist' : 'View details'}
                     <span className="checklist-row-chevron" aria-hidden="true">›</span>
                   </span>
@@ -1161,7 +1318,7 @@ export default function App() {
           <div className="toolbar editor-heading">
             <button type="button" onClick={() => { openRequest.current++; setSelected(null); setError(''); }}>← Back to checklists</button>
             <h1>Field Packet #{selected.id}</h1>
-            <span className="status-badge">{selected.status}</span>
+            <StatusBadge status={selected.status}/>
             <span className="muted checklist-readonly-note">Read-only · Editing is available only when status is Pending Changes</span>
           </div>
           <div className="form packet-detail">
@@ -1199,13 +1356,11 @@ export default function App() {
                       <span className="phase-index" aria-hidden="true">{String(phase.phaseId).padStart(2, '0')}</span>
                       <span className="detail-phase-summary-text">
                         <strong>{phase.phase || 'Unnamed phase'}</strong>
-                        <small>{phase.tasks.length} {phase.tasks.length === 1 ? 'survey task' : 'survey tasks'}
-                          {phase.dueDate ? ' · Due ' + phase.dueDate : ''}</small>
+                        <small><PhaseSummary phase={phase} attachmentCount={attachmentCounts[phase.phaseId]}/></small>
                       </span>
                       <span className="detail-phase-chevron" aria-hidden="true">⌄</span>
                     </button>
-                    {expandedDetailPhaseIds.includes(phase.phaseId) &&
-                    <div className="detail-phase-body" id={'detail-phase-content-' + phase.phaseId}>
+                    <div className="detail-phase-body" id={'detail-phase-content-' + phase.phaseId} hidden={!expandedDetailPhaseIds.includes(phase.phaseId)}>
                       <section className="detail-phase-section" aria-label={'Survey tasks for ' + (phase.phase || 'phase ' + phase.phaseId)}>
                         <div className="detail-phase-section-heading">
                           <h3>Survey tasks</h3>
@@ -1222,8 +1377,8 @@ export default function App() {
                           </div>)}
                         </div> : <p className="muted">No survey tasks have been added.</p>}
                       </section>
-                      <ReadOnlyPhaseAttachments packetId={selected.id} phaseId={phase.phaseId} token={accessToken}/>
-                    </div>}
+                      <ReadOnlyPhaseAttachments packetId={selected.id} phaseId={phase.phaseId} token={accessToken} onCount={reportAttachmentCount}/>
+                    </div>
                   </div>)}
               </div>
             </section>

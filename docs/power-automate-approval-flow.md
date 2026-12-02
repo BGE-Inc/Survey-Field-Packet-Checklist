@@ -18,7 +18,7 @@ Allowed dispatch states:
 - Sent: HTTP flow endpoint acknowledged the request (not necessarily approved yet).
 - NeedsReview: request handoff may have succeeded despite a timeout/error. Check flow runs before manually resetting.
 
-A CAS update requires Status = Pending Approval, ApprovalDispatchStatus = NotStarted, and CreatedByNumber matching the authenticated API request's employee number. This blocks normal duplicate submissions.
+An atomic compare-and-swap update requires the authenticated requester to own the checklist. It accepts Pending Approval + NotStarted for initial submission, or Pending Changes + Sent/NotStarted for a resubmission. It moves the checklist to Pending Approval, updates SubmittedAtUtc and claims a new dispatch ID before contacting Power Automate. Starting/NeedsReview are never reset automatically. This blocks normal duplicate submissions.
 
 ## Environment configuration
 
@@ -86,6 +86,22 @@ Before retrying an earlier `NeedsReview` checklist, check Power Automate's trigg
 
 ## Scope of this initial integration
 
-- Implemented: API-to-HTTP-trigger handoff for **new checklists**, after all attachment operations, with duplicate suppression.
-- Not implemented yet: approval flow creation in the Power Automate tenant, resubmission from Pending Changes, automatic recovery of ambiguous dispatches, reminders, PDF generation, and region-based admin authorization.
+- Implemented: API-to-HTTP-trigger handoff for **new and corrected checklists**, after all attachment operations, with duplicate suppression.
+- Not implemented yet: approval flow creation in the Power Automate tenant, automatic recovery of ambiguous dispatches, reminders, PDF generation, and region-based admin authorization.
 - The current API still saves the initial SQL checklist with Status = `Pending Approval`; only its separate dispatch state indicates whether the external approval was actually accepted. For production, plan an outbox/queue and reconciliation process so a browser closing before calling /submit cannot leave a request unnotified.
+
+### Resubmission test
+
+Reject a DEV checklist through Teams, confirm Pending Changes and saved approver comments, edit the checklist and select Resubmit for Approval. Verify all attachment changes finish first, then the same checklist ID moves to Pending Approval with a fresh dispatch ID and a new Teams approval. Verify duplicate POST requests and NeedsReview states are blocked. The flow must continue checking the current dispatch ID and status before processing each approval; avoid overwriting a later dispatch with an old run. The original requester must perform resubmission.
+
+Pending Changes also offers Save Changes without dispatching another approval.
+
+### Staged phase deletion
+
+Click X on a phase and confirm. The client removes it from the draft, discards its unuploaded files, and sends explicit removed phase IDs only when the user saves or resubmits. Cancelling before saving leaves SQL and SharePoint unchanged. The original requester may delete saved phases; at least one named phase must remain.
+
+On save, the API validates the checklist and takes SQL locks. It identifies the actual SQL phase row IDs, removes only documents with matching PhaseID metadata from the configured SharePoint folder (including verified legacy folder files), verifies no matching documents remain, and deletes the phase rows and their embedded survey tasks. Empty legacy phase folders are cleaned up; unverified contents block deletion. The shared document folder is never deleted. Approval handoff occurs only after successful SQL save and remaining attachment operations.
+
+SQL rolls back if document cleanup fails; SharePoint and SQL do not share a transaction, so files already deleted may remain in the SharePoint recycle bin. Retrying the save removes any remaining matching documents. Cancelling after a failed or interrupted save cannot restore files already deleted. An administrator can review/recover files via the SharePoint recycle bin subject to retention policies. 
+
+DEV test cases: cancel before save; delete with Save Changes; delete with Resubmit for Approval; retain another phase's files; reject deletion of the last phase; simulate a Graph failure and retry; verify the original requester's authorization and stale unconfirmed phase deletion rejection.

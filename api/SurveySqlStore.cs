@@ -52,7 +52,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         int Id, string JobName, string ProjectNumber, string Status,
         string? SiteAccess, string? Comments, string? ProjectManagerNumber,
         string? SecondaryApproverNumber, string? TechNumbersJson, string? CreatedByNumber,
-        string? Region);
+        string? Region, string? ApproverComments);
 
     // These values are taken only from the API's validated Entra access token.
     // The SPA's displayed username is not an authenticated API identity claim.
@@ -257,7 +257,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             Person(row.ProjectManagerNumber, people),
             techNumbers.Select(n => Person(n, people)!).ToArray(),
             Person(row.SecondaryApproverNumber, people),
-            [], row.Region);
+            [], row.Region, row.ApproverComments);
     }
 
     private static async Task<List<StoredPacket>> ReadPacketRows(
@@ -267,7 +267,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         cmd.CommandText = """
             SELECT ID, JobName, ProjectNumber, Status, SiteAccess, Comments,
                    ProjectManagerNumber, SecondaryApproverNumber,
-                   TechNumbersJson, CreatedByNumber, Region
+                   TechNumbersJson, CreatedByNumber, Region, ApproverComments
             FROM dbo.Survey_FieldPacketChecklists
             WHERE (@ID IS NULL OR ID = @ID)
             ORDER BY ID DESC
@@ -280,7 +280,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 reader.GetInt32(0), DbString(reader, 1) ?? "", DbString(reader, 2) ?? "",
                 DbString(reader, 3) ?? "Unknown", DbString(reader, 4), DbString(reader, 5),
                 DbString(reader, 6), DbString(reader, 7), DbString(reader, 8), DbString(reader, 9),
-                DbString(reader, 10)));
+                DbString(reader, 10), DbString(reader, 11)));
         return result;
     }
 
@@ -355,22 +355,24 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         return id is null ? null : Convert.ToInt32(id);
     }
 
-    public async Task<int[]> RemovedPhaseRowIds(
-        int checklistId, IEnumerable<int> retainedPhaseIds, CancellationToken ct)
+    // Serialize app-driven attachment writes with checklist saves and approval
+    // claims using the same SQL parent row lock, including across API instances.
+    public async Task<T> WithDocumentMutation<T>(int checklistId,
+        Func<CancellationToken, Task<T>> action, CancellationToken ct)
     {
-        var retained = retainedPhaseIds.ToHashSet();
         await using var connection = Connection();
         await connection.OpenAsync(ct);
-        await using var cmd = new SqlCommand("""
-            SELECT ID, PhaseID FROM dbo.Survey_FieldPacketPhases
-            WHERE ParentID = @ParentID
-            """, connection);
-        cmd.Parameters.Add("@ParentID", SqlDbType.Int).Value = checklistId;
-        var removed = new List<int>();
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
-            if (!retained.Contains(reader.GetInt32(1))) removed.Add(reader.GetInt32(0));
-        return removed.ToArray();
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+        await using var command = new SqlCommand("""
+            SELECT ID FROM dbo.Survey_FieldPacketChecklists WITH (UPDLOCK, HOLDLOCK)
+            WHERE ID = @ID
+            """, connection, transaction);
+        command.Parameters.Add("@ID", SqlDbType.Int).Value = checklistId;
+        if (await command.ExecuteScalarAsync(ct) is null)
+            throw new ArgumentException("Checklist does not exist.");
+        var result = await action(ct);
+        await transaction.CommitAsync(ct);
+        return result;
     }
 
     // Available request regions come from BGE's region mapping, not
@@ -396,9 +398,9 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         return regions;
     }
 
-    // One-time, compare-and-swap claim: only the original requester can
-    // submit a saved Pending Approval checklist. The database marker prevents
-    // duplicate Power Automate requests on double-click/retry or parallel APIs.
+    // Compare-and-swap claim: only the original requester can submit or
+    // resubmit a rejected checklist. Never reset an ambiguous dispatch.
+    // The database marker prevents duplicate requests on concurrent calls.
     public async Task<string?> BeginApprovalDispatch(int checklistId, Guid dispatchId, CancellationToken ct)
     {
         await using var connection = Connection();
@@ -406,13 +408,15 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         var requesterNumber = await CurrentEmployeeNumber(connection, null, ct);
         await using var command = new SqlCommand("""
             UPDATE dbo.Survey_FieldPacketChecklists WITH (UPDLOCK)
-            SET ApprovalDispatchStatus = N'Starting',
+            SET Status = N'Pending Approval',
+                SubmittedAtUtc = SYSUTCDATETIME(),
+                ApprovalDispatchStatus = N'Starting',
                 ApprovalDispatchId = @DispatchId,
                 ApprovalDispatchStartedAtUtc = SYSUTCDATETIME()
             OUTPUT INSERTED.Region
             WHERE ID = @ID AND CreatedByNumber = @Requester
-              AND Status = N'Pending Approval'
-              AND ApprovalDispatchStatus = N'NotStarted'
+              AND ((Status = N'Pending Approval' AND ApprovalDispatchStatus = N'NotStarted')
+                   OR (Status = N'Pending Changes' AND ApprovalDispatchStatus IN (N'Sent', N'NotStarted')))
             """, connection);
         command.Parameters.Add("@ID", SqlDbType.Int).Value = checklistId;
         command.Parameters.Add("@Requester", SqlDbType.NVarChar, 50).Value = requesterNumber;
@@ -421,7 +425,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         if (region is null)
             throw new ChecklistNotEditableException(
                 "Approval has already been requested, is being processed, or this checklist " +
-                "is not a Pending Approval checklist owned by the signed-in employee.");
+                "is not eligible for submission or resubmission by the signed-in employee.");
         return region is DBNull ? null : region.ToString();
     }
 
@@ -475,7 +479,8 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         };
     }
 
-    public async Task<object> SavePacket(int? id, PacketWrite input, CancellationToken ct)
+    public async Task<object> SavePacket(int? id, PacketWrite input, CancellationToken ct,
+        Func<int, CancellationToken, Task>? removePhaseDocuments = null)
     {
         if (id is <= 0) throw new ArgumentException("Invalid checklist ID.");
         if (string.IsNullOrWhiteSpace(input.JobNames) || string.IsNullOrWhiteSpace(input.JobNumbers))
@@ -513,14 +518,23 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             var techJson = JsonSerializer.Serialize(techs.Distinct().ToArray());
 
             int savedId;
+            string? owner = null;
             if (id.HasValue)
             {
                 await using var lockCommand = new SqlCommand("""
-                    SELECT Status FROM dbo.Survey_FieldPacketChecklists WITH (UPDLOCK, HOLDLOCK)
+                    SELECT Status, CreatedByNumber FROM dbo.Survey_FieldPacketChecklists WITH (UPDLOCK, HOLDLOCK)
                     WHERE ID = @ID
                     """, connection, transaction);
                 lockCommand.Parameters.Add("@ID", SqlDbType.Int).Value = id.Value;
-                var status = (await lockCommand.ExecuteScalarAsync(ct))?.ToString();
+                string? status = null;
+                await using (var reader = await lockCommand.ExecuteReaderAsync(ct))
+                {
+                    if (await reader.ReadAsync(ct))
+                    {
+                        status = DbString(reader, 0);
+                        owner = DbString(reader, 1);
+                    }
+                }
                 if (status is null)
                     throw new ArgumentException("Checklist does not exist.");
                 if (!string.Equals(status, "Pending Changes", StringComparison.OrdinalIgnoreCase))
@@ -568,6 +582,15 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                     oldPhases[reader.GetInt32(1)] = reader.GetInt32(0);
             }
 
+            var removed = oldPhases.Where(phase => !input.Phases.Any(current => current.PhaseId == phase.Key)).ToArray();
+            var confirmed = (input.RemovedPhaseIds ?? []).ToHashSet();
+            if (confirmed.Overlaps(input.Phases.Select(phase => phase.PhaseId)) || removed.Any(phase => !confirmed.Contains(phase.Key)))
+                throw new ChecklistNotEditableException("The phase list changed or a deletion was not confirmed. Reopen the checklist and try again.");
+            if (removed.Length > 0 && !string.Equals(owner, actor, StringComparison.OrdinalIgnoreCase))
+                throw new ChecklistNotEditableException("Only the original requester can delete a saved phase and its attachments.");
+            if (removed.Length > 0 && removePhaseDocuments is null)
+                throw new InvalidOperationException("Document cleanup is required for saved phase deletion.");
+
             foreach (var phase in input.Phases)
             {
                 var tasks = JsonSerializer.Serialize((phase.Tasks ?? [])
@@ -604,11 +627,18 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 await cmd.ExecuteNonQueryAsync(ct);
             }
 
-            // The API preflights removed phases against the document library
-            // before this transaction. Never delete a phase with linked files.
-            foreach (var old in oldPhases.Where(phase =>
-                         !input.Phases.Any(current => current.PhaseId == phase.Key)))
+            // Validate and stage SQL changes first. Delete linked documents before
+            // removing their SQL rows; on failure SQL rolls back and a retry finds
+            // only remaining documents. SharePoint deletions cannot be rolled back by SQL.
+            foreach (var old in removed)
             {
+                try { await removePhaseDocuments!(old.Value, ct); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    throw new PhaseDocumentCleanupException("Could not finish removing attachments for phase " + old.Key +
+                        ". SQL phase changes were not saved. Some files may already be in the SharePoint recycle bin. " +
+                        "Retry the save, or ask an administrator to review the files if the problem persists.", ex);
+                }
                 await using var cmd = new SqlCommand("""
                     DELETE FROM dbo.Survey_FieldPacketPhases WHERE ID = @ID AND ParentID = @ParentID
                     """, connection, transaction);
@@ -648,4 +678,4 @@ sealed record SurveyPhase(int PhaseId, string Phase, string DueDate, SurveyTask[
 sealed record SurveyPacket(int Id, string JobNames, string JobNumbers, string Status,
     string CreatedBy, string SiteAccess, string Comments,
     SurveyPerson? ProjectManager, SurveyPerson[] Techs, SurveyPerson? SecondaryApprover,
-    SurveyPhase[] Phases, string? Region);
+    SurveyPhase[] Phases, string? Region, string? ApproverComments);
