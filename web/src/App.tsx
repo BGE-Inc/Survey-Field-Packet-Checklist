@@ -663,9 +663,6 @@ function SurveyTaskChecklist({ phase, catalog, onChange, fieldValidation }: {
             ? rows.map(row => row === reusable ? { ...row, subType } : row)
             : [...rows, newRow(type, subType)]);
         } else {
-          const removed = rows.filter(row => row.subType === subType);
-          if (removed.some(row => row.notes.trim()) &&
-            !window.confirm('Deselect this subtype and remove its notes?')) return;
           const remaining = rows.filter(row => row.subType !== subType);
           replaceGroup(type, remaining.length ? remaining : [{ ...rows[0], subType: '', notes: '' }]);
         }
