@@ -1566,7 +1566,7 @@ export default function App() {
         {loading && <p role="status">Loading survey data…</p>}
 
         {draft ? <>
-          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { if (dirty && !window.confirm('You have unsaved changes. Discard them and return to the checklist list?')) return; openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setSavedDetailsNeedRefresh(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Back to checklists</button><h1>{draft.id ? 'Checklist #' + draft.id : 'New Field Packet Checklist'}</h1>{draft.id > 0 && <StatusBadge status={draft.status}/>}</div>
+          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { if (dirty && !window.confirm('You have unsaved changes. Discard them and return to the checklist list?')) return; openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setSavedDetailsNeedRefresh(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Back to checklists</button>{!draft.id && <h1>New Field Packet Checklist</h1>}{draft.id > 0 && <StatusBadge status={draft.status}/>}</div>
           <div className="form" key={resetRevision}>
             <section className="panel general-info-panel" inert={saving}>
               <h2>General Information</h2>
@@ -1798,7 +1798,6 @@ export default function App() {
         </> : <>
           <div className="toolbar editor-heading">
             <button type="button" onClick={() => { openRequest.current++; setSelected(null); setSavedDetailsNeedRefresh(false); setError(''); }}>← Back to checklists</button>
-            <h1>Checklist #{selected.id}</h1>
             {savedDetailsNeedRefresh ? <>
               <span className="muted">Status not verified</span>
               <button type="button" disabled={loading || saving} onClick={() => void open(selected, true)}>Reload checklist</button>
