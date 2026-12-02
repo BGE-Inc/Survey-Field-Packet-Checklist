@@ -637,6 +637,13 @@ export default function App() {
   const phaseCatalog = projectMode === 'new' ? NEW_PROJECT_PHASES :
     projectPhaseCatalog && projectPhaseCatalog.project === phaseProjectNumber ? projectPhaseCatalog.phases : [];
   const availablePhases = [...new Set(phaseCatalog.filter(option => option !== OTHER_PHASE)), OTHER_PHASE];
+  const phaseWaitingForProject = projectMode === 'existing' && !phaseProjectNumber;
+  const phaseCatalogPending = projectMode === 'existing' && !!phaseProjectNumber &&
+    !projectPhaseError && (projectPhasesLoading || projectPhaseCatalog?.project !== phaseProjectNumber);
+  const phaseSelectionDisabled = resolvingSavedProject || phaseWaitingForProject || phaseCatalogPending;
+  const phasePlaceholder = resolvingSavedProject ? 'Checking saved project…' :
+    phaseWaitingForProject ? 'Select a project first' :
+    phaseCatalogPending ? 'Loading phases…' : 'Select phase';
   const availableProjectTasks = projectTaskCatalog && projectTaskCatalog.project === phaseProjectNumber ? projectTaskCatalog.tasks : [];
   const validationIssues = draft && validationAttempted ? validateChecklist(draft, regionOptions, differentApprover, projectMode, locationOptions, availablePhases, availableProjectTasks) : [];
   const fieldIssue = (key: string) => validationIssues.find(issue => issue.key === key)?.message;
@@ -1411,14 +1418,14 @@ export default function App() {
                   <div className={'phase-top' + (projectMode === 'existing' && p.phase && p.phase !== OTHER_PHASE ? ' has-project-task' : '')}>
                     <div className="field" {...fieldValidation("phase-" + p.phaseId)}>
                       <label htmlFor={'phase-select-' + p.phaseId}>Phase *</label>
-                      <select id={'phase-select-' + p.phaseId} value={p.phase}
+                      <select id={'phase-select-' + p.phaseId} value={phaseWaitingForProject || resolvingSavedProject ? '' : p.phase}
+                        className={!p.phase || phaseWaitingForProject || resolvingSavedProject ? 'phase-select-placeholder' : undefined}
+                        disabled={phaseSelectionDisabled}
                         onChange={e => updatePhase(p.phaseId, { phase: e.target.value, task: null, phaseOther: e.target.value === OTHER_PHASE ? p.phaseOther ?? '' : null })}>
-                        <option value="">Select phase</option>
+                        <option value="" disabled hidden>{phasePlaceholder}</option>
                         {p.phase && !availablePhases.includes(p.phase) && <option value={p.phase} disabled>{p.phase} (previous selection)</option>}
                         {availablePhases.map(option => <option key={option} value={option}>{option}</option>)}
                       </select>
-                      {projectMode === 'existing' && !phaseProjectNumber && <span className="muted">Select an existing project to load its phases.</span>}
-                      {projectMode === 'existing' && projectPhasesLoading && <span className="muted" role="status">Loading project phases…</span>}
                       {projectMode === 'existing' && projectPhaseError && <span className="region-field-error" role="alert">{projectPhaseError}</span>}
                     </div>
                     {projectMode === 'existing' && p.phase && p.phase !== OTHER_PHASE && <div className="field project-task-field" {...fieldValidation('project-task-' + p.phaseId)}>
