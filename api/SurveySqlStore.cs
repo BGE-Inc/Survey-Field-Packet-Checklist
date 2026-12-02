@@ -398,8 +398,8 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         return regions;
     }
 
-    // PhaseSummary is the source of actual project phases. Keep the catalog
-    // code separate from the checklist's internal logical PhaseID and SQL row ID.
+    // Save the combined phase code and name as a display snapshot for PDFs
+    // and emails. The internal PhaseID and SQL row ID remain unrelated.
     public async Task<object> ReadProjectPhases(string? project, CancellationToken ct)
     {
         var number = project?.Trim();
@@ -408,7 +408,12 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         await using var connection = Connection();
         await connection.OpenAsync(ct);
         await using var command = new SqlCommand("""
-            SELECT DISTINCT LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Phase]))) AS Phase
+            SELECT DISTINCT
+                CONCAT(LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Phase]))),
+                    CASE WHEN NULLIF(LTRIM(RTRIM([ProjectName])), '') IS NULL
+                         THEN N''
+                         ELSE CONCAT(N' - ', LTRIM(RTRIM([ProjectName])))
+                    END) AS Phase
             FROM [dbo].[PhaseSummary]
             WHERE [Project] = @Project
               AND NULLIF(LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Phase]))), '') IS NOT NULL
