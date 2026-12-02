@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
@@ -610,6 +610,7 @@ function SurveyTaskChecklist({ phase, catalog, onChange, fieldValidation }: {
   phase: Phase; catalog: SurveyCatalog; onChange: (tasks: SurveyTask[]) => void;
   fieldValidation: TaskFieldValidation;
 }) {
+  const confirm = useConfirmation();
   const groups = groupSurveyTasks(phase.tasks);
   const [collapsed, setCollapsed] = useState<string[]>(() => groups.slice(1).map(group => group.type));
   const replaceGroup = (type: string, rows: SurveyTask[]) => {
@@ -652,10 +653,10 @@ function SurveyTaskChecklist({ phase, catalog, onChange, fieldValidation }: {
       const expanded = !type || invalid || !collapsed.includes(type);
       const availableTypes = [...new Set([...(type ? [type] : []), ...catalog.types])]
         .filter(option => !groups.some(group => group.type !== type && group.type === option));
-      const changeType = (next: string) => {
+      const changeType = async (next: string) => {
         if (next === type) return;
         if (rows.some(row => row.subType || row.notes.trim()) &&
-          !window.confirm('Changing the survey type will clear its selected subtypes and notes. Continue?')) return;
+          !(await confirm({title:'Change survey type?', message:'Changing the survey type will clear its selected subtypes and notes.', action:'Change type', destructive:true}))) return;
         setCollapsed(current => current.filter(item => item !== next && item !== type));
         replaceGroup(type, [{ ...rows[0], type: next, subType: '', notes: '' }]);
       };
@@ -674,9 +675,9 @@ function SurveyTaskChecklist({ phase, catalog, onChange, fieldValidation }: {
           replaceGroup(type, remaining.length ? remaining : [{ ...rows[0], subType: '', notes: '' }]);
         }
       };
-      const remove = () => {
+      const remove = async () => {
         if (rows.some(row => row.subType || row.notes.trim()) &&
-          !window.confirm('Remove this survey type and all of its selected subtypes and notes?')) return;
+          !(await confirm({title:'Remove survey type?', message:'This will remove the survey type and all of its selected subtypes and notes.', action:'Remove type', destructive:true}))) return;
         replaceGroup(type, []);
       };
       return <section className="survey-type-card" key={type || '__new_type__'}>
@@ -784,7 +785,7 @@ type SurveyAccess = { employeeNumber: string; role: string; isGlobalAdmin: boole
 type AdminAssignment = { id: number; employeeNumber: string; displayName: string; role: string; region: string | null; location: string | null; isActive: boolean };
 
 // Keep administrator icons local and use the shared BGE accent palette.
-type AdminIconName = 'shield' | 'building' | 'map' | 'lock' | 'search' | 'refresh' | 'edit' | 'plus' | 'back' | 'close' | 'users' | 'check';
+type AdminIconName = 'shield' | 'building' | 'map' | 'lock' | 'search' | 'refresh' | 'edit' | 'plus' | 'back' | 'close' | 'users' | 'check' | 'clipboard' | 'clock' | 'calendar' | 'layers' | 'list' | 'paperclip' | 'file' | 'sheet' | 'image' | 'upload' | 'folder' | 'filter' | 'chevron' | 'help' | 'logout' | 'arrow' | 'warning' | 'external';
 function AdminIcon({ name, size = 18 }: { name: AdminIconName; size?: number }) {
   const paths: Record<AdminIconName, ReactNode> = {
     shield: <><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></>,
@@ -798,9 +799,133 @@ function AdminIcon({ name, size = 18 }: { name: AdminIconName; size?: number }) 
     back: <path d="m12 5-7 7 7 7M5 12h14"/>,
     close: <path d="m6 6 12 12M18 6 6 18"/>,
     users: <><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 4v2"/></>,
-    check: <path d="m5 12 4 4L19 6"/>
+    check: <path d="m5 12 4 4L19 6"/>,
+    clipboard: <><rect x="5" y="4" width="14" height="17" rx="2"/><rect x="9" y="2" width="6" height="5" rx="1" fill="white"/><path d="M9 11h6m-6 4h6m-6 3h4"/></>,
+    clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
+    calendar: <><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h2m4 0h2"/></>,
+    layers: <><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></>,
+    list: <><path d="m3 6 2 2 3-3m3 2h10M3 12l2 2 3-3m3 2h10M3 18l2 2 3-3m3 2h10"/></>,
+    paperclip: <path d="M8 13l6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9"/>,
+    file: <><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Z"/><path d="M13 3v7h7M8 14h8m-8 3h6"/></>,
+    sheet: <><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Z"/><path d="M13 3v7h7M7 13h10v5H7zm5 0v5m-5-2.5h10"/></>,
+    image: <><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="2"/><path d="m3 18 6-6 4 4 3-4 5 6"/></>,
+    upload: <><path d="M6 17a4 4 0 0 1-.8-8A7 7 0 0 1 19 10a3.5 3.5 0 0 1-.5 7H16M12 21V11m-4 4 4-4 4 4"/></>,
+    folder: <path d="M3 7V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v2M3 7h5l3 3h10l-3 10H3Z"/>,
+    filter: <><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="white"/><circle cx="16" cy="12" r="2" fill="white"/><circle cx="10" cy="18" r="2" fill="white"/></>,
+    chevron: <path d="m7 10 5 5 5-5"/>,
+    help: <><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 3h.01"/></>,
+    logout: <><path d="M11 4H5v16h6m3-12 4 4-4 4m4-4H9"/></>,
+    arrow: <path d="M4 12h15m-6-6 6 6-6 6"/>,
+    warning: <><path d="m12 3 10 18H2L12 3Z"/><path d="M12 9v5m0 3h.01"/></>,
+    external: <><path d="M13 4h7v7m0-7-9 9M20 14v6H4V4h6"/></>
   };
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">{paths[name]}</svg>;
+}
+
+// Shared confirmations preserve native modal focus trapping and keyboard behavior.
+type Confirmation = { title: string; message: string; action: string; destructive?: boolean };
+type ConfirmAction = (options: Confirmation) => Promise<boolean>;
+const ConfirmContext = createContext<ConfirmAction>(async () => false);
+const useConfirmation = () => useContext(ConfirmContext);
+function ConfirmationProvider({ children }: { children: ReactNode }) {
+  const [pending, setPending] = useState<Confirmation | null>(null);
+  const resolver = useRef<((result: boolean) => void) | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const titleId = useId(), descriptionId = useId();
+  const confirm = useCallback<ConfirmAction>(options => {
+    if (resolver.current) return Promise.resolve(false);
+    return new Promise<boolean>(resolve => { resolver.current = resolve; setPending(options); });
+  }, []);
+  const finish = (value: boolean) => {
+    const resolve = resolver.current;
+    if (!resolve) return;
+    resolver.current = null;
+    if (dialog.current?.open) dialog.current.close();
+    setPending(null); resolve(value);
+  };
+  useEffect(() => {
+    if (!pending || !dialog.current) return;
+    const element = dialog.current;
+    if (!element.open) element.showModal();
+    cancel.current?.focus();
+    return () => { if (element.open) element.close(); };
+  }, [pending]);
+  return <ConfirmContext.Provider value={confirm}>{children}
+    {pending && createPortal(<dialog ref={dialog} className="ui-confirm-dialog" aria-labelledby={titleId} aria-describedby={descriptionId}
+      onCancel={event => { event.preventDefault(); finish(false); }}>
+      <div className="ui-confirm-body"><span className={'ui-confirm-icon' + (pending.destructive ? ' is-danger' : '')}><AdminIcon name={pending.destructive ? 'warning' : 'help'} size={24}/></span>
+        <div><h2 id={titleId}>{pending.title}</h2><p id={descriptionId}>{pending.message}</p></div></div>
+      <div className="ui-confirm-actions"><button ref={cancel} type="button" className="ui-secondary" onClick={() => finish(false)}>Cancel</button>
+        <button type="button" className={pending.destructive ? 'ui-danger' : ''} onClick={() => finish(true)}>{pending.action}</button></div>
+    </dialog>, document.body)}
+  </ConfirmContext.Provider>;
+}
+function FeedbackToast({ message, warning = false, onDismiss }: { message: string; warning?: boolean; onDismiss: () => void }) {
+  return <div className={'ui-toast' + (warning ? ' ui-toast-warning' : '')} role={warning ? 'alert' : 'status'}>
+    <span className="ui-toast-icon"><AdminIcon name={warning ? 'warning' : 'check'} size={20}/></span>
+    <div><strong>{warning ? 'Needs attention' : 'Success'}</strong><p>{message}</p></div>
+    <button className="ui-icon-button" type="button" onClick={onDismiss} aria-label="Dismiss notification"><AdminIcon name="close" size={16}/></button>
+  </div>;
+}
+function SectionLabel({ icon, children }: { icon: AdminIconName; children: ReactNode }) {
+  return <h3 className="ui-section-label"><AdminIcon name={icon} size={17}/>{children}</h3>;
+}
+function FileTypeIcon({ name }: { name: string }) {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  const type = ['xlsx','xls','csv','xlsm'].includes(ext) ? 'sheet' : ['png','jpg','jpeg','gif','webp','bmp','tif','tiff'].includes(ext) ? 'image' : 'file';
+  return <span className={'ui-file-icon ui-file-' + (ext === 'pdf' ? 'pdf' : type)} aria-hidden="true"><AdminIcon name={type} size={19}/></span>;
+}
+function packetTaskCounts(packet: Packet) {
+  return { types: packet.phases.reduce((sum, phase) => sum + new Set(phase.tasks.map(task => task.type).filter(Boolean)).size, 0),
+    subtypes: packet.phases.reduce((sum, phase) => sum + new Set(phase.tasks.filter(task => task.type && task.subType).map(task => task.type + '\u001f' + task.subType)).size, 0) };
+}
+function ChecklistHeading({ packet, editing, ready, unverified, attachmentCounts, regions, locations, onBack, children }: {
+  packet: Packet; editing?: boolean; ready: boolean; unverified?: boolean;
+  attachmentCounts: Record<number, number | undefined>; regions: {code: string; name: string}[];
+  locations: {code: string; name: string}[]; onBack: () => void; children?: ReactNode;
+}) {
+  const isNew = !packet.id;
+  const tone = checklistStatusTone(packet.status), counts = packetTaskCounts(packet);
+  const attachments = ready && packet.phases.every(phase => attachmentCounts[phase.phaseId] !== undefined)
+    ? packet.phases.reduce((sum, phase) => sum + (attachmentCounts[phase.phaseId] ?? 0), 0) : null;
+  const due = ready ? packet.phases.map(phase => phase.dueDate).filter(Boolean).sort()[0] : undefined;
+  const region = regions.find(item => item.code === packet.region)?.name ?? packet.region;
+  const location = packet.region === 'SE' ? locations.find(item => item.code === packet.location)?.name ?? packet.locationName ?? packet.location : null;
+  const dispatch = packet.approvalDispatchStatus?.trim().toLowerCase();
+  const returned = tone === 'changes', sent = dispatch === 'sent', known = ready && !unverified;
+  const stage = !known ? -1 : tone === 'complete' ? 3 : tone === 'approved' ? 2 : returned ? 1 : tone === 'pending' && sent ? 1 : tone === 'pending' ? 0 : -1;
+  const steps = ['Saved', returned ? 'Returned for changes' : 'In approval', 'Approved', 'Complete'];
+  const workflowNote = !known ? 'Workflow status has not been verified.' :
+    returned ? 'Changes requested by the approver. Update the checklist before resubmitting.' :
+    tone === 'pending' && !sent ? dispatch === 'needsreview' ? 'Approval handoff needs review. Verify the flow before retrying.' :
+      dispatch === 'starting' ? 'Approval handoff is being processed.' :
+      dispatch === 'notstarted' ? 'Saved, but not yet sent for approval.' : 'Approval dispatch has not been confirmed.' : '';
+  return <section className="ui-request-header" aria-label="Checklist overview">
+    <div className="ui-request-title-row">
+      <div className="ui-request-identity"><button type="button" className="ui-back" onClick={onBack}><AdminIcon name="back" size={15}/> Back to checklists</button>
+        <div className="ui-request-eyebrow">{isNew ? 'New request' : [packet.jobNumbers ? 'Project ' + packet.jobNumbers : null, 'Checklist #' + packet.id, region, location].filter(Boolean).join(' · ')}</div>
+        <h1>{isNew ? 'New Field Packet Checklist' : packet.jobNames || 'Untitled checklist'}</h1>
+      </div>
+      <div className="ui-request-actions">{!isNew && (known ? <StatusBadge status={packet.status}/> : <span className="muted">Status not verified</span>)}{editing && <span className="ui-edit-mode"><AdminIcon name="edit" size={15}/> Editing</span>}{children}</div>
+    </div>
+    {!isNew && <div className="ui-request-overview">
+      <div className="ui-request-stats">
+        {([{label:'Phases', value:ready ? packet.phases.length : packet.phaseCount ?? '—', icon:'layers'},
+          {label:'Survey types', value:ready ? counts.types : '—', icon:'list'},
+          {label:'Attachments', value:attachments ?? '—', icon:'paperclip'},
+          {label:'Earliest due', value:due ? formatPhaseDate(due) : '—', icon:'calendar'}] as const).map(item => <div className="ui-request-stat" key={item.label}><span><AdminIcon name={item.icon} size={15}/>{item.label}</span><strong>{item.value}</strong></div>)}
+      </div>
+      <div className="ui-workflow">
+        <ol aria-label="Approval workflow" className={'ui-workflow-steps' + (returned && known ? ' is-returned' : '')}>
+          {steps.map((step, i) => <li key={i} className={i < stage || (i === 3 && stage === 3) ? 'is-done' : i === stage ? 'is-current' : ''} aria-current={i === stage ? 'step' : undefined}><span className="ui-step-dot">{i < stage || (i === 3 && stage === 3) ? <AdminIcon name="check" size={12}/> : i === stage && returned ? '!' : i + 1}</span><span>{step}</span></li>)}
+        </ol>{workflowNote && <p className="ui-workflow-note">{workflowNote}</p>}
+      </div>
+    </div>}
+  </section>;
+}
+function GallerySkeleton() {
+  return <div className="ui-gallery-skeleton" role="status" aria-label="Loading checklists"><span className="ui-sr-only">Loading checklists…</span>{Array.from({length:5}, (_, i) => <div className="ui-skeleton-row" key={i} aria-hidden="true"><span className="ui-skeleton-icon"/><span><i/><i/></span><span><i/><i/></span><span className="ui-skeleton-pill"/></div>)}</div>;
 }
 
 function AdminManagement({ token, regions, regionsLoading, regionsError, locations, locationsLoading, locationsError, onBack, onChanged }: {
@@ -809,12 +934,14 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, locatio
   locations: { code: string; name: string }[]; locationsLoading: boolean; locationsError: string;
   onBack: () => void; onChanged: () => void;
 }) {
+  const confirm = useConfirmation();
   const [rows, setRows] = useState<AdminAssignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [listError, setListError] = useState('');
   const [formError, setFormError] = useState('');
   const [notice, setNotice] = useState('');
+  useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(''), 8000); return () => window.clearTimeout(timer); }, [notice]);
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -899,9 +1026,9 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, locatio
       (role === 'RegionAdmin' && region === 'SE' ? location : null) !== (editing.location ?? null) ||
       active !== editing.isActive
     : person.length > 0 || role !== 'RegionAdmin' || region !== '' || location !== '' || !active;
-  const close = () => {
+  const close = async () => {
     if (busy || saveLock.current) return;
-    if (dirty && !window.confirm('Discard your unsaved administrator assignment changes?')) return;
+    if (dirty && !(await confirm({title:'Discard changes?', message:'Your unsaved administrator assignment changes will be lost.', action:'Discard changes', destructive:true}))) return;
     setFormOpen(false); setFormError('');
   };
   const start = (row: AdminAssignment | null) => {
@@ -939,7 +1066,7 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, locatio
       changes.push('Set Southeast access to ' + locationLabel(selectedLocation) + '.');
     if (!existing && role === 'GlobalAdmin' && active) changes.push('Grant full application access, including administrator management.');
     if (existing && !existing.isActive && active && role === 'GlobalAdmin') changes.push('Reactivate full Global Admin access.');
-    if (changes.length && !window.confirm(changes.join('\n') + '\n\nContinue?')) return;
+    if (changes.length && !(await confirm({title:'Confirm access change', message:changes.join('\n'), action:'Confirm change', destructive:Boolean(existing?.isActive && !active)}))) return;
     saveLock.current = true;
     setBusy(true); setFormError('');
     try {
@@ -982,7 +1109,7 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, locatio
     {!loading && !listError && activeGlobalAdminCount === 1 && <div className="admin-protection" role="status">
       <AdminIcon name="shield" size={22}/><div><strong>Last Global Admin protected</strong><p>{protectedMessage}</p></div>
     </div>}
-    {notice && <div className="admin-success" role="status"><AdminIcon name="check"/><span>{notice}</span><button type="button" className="admin-icon-button" aria-label="Dismiss message" onClick={() => setNotice('')}><AdminIcon name="close" size={16}/></button></div>}
+    {notice && <FeedbackToast message={notice} onDismiss={() => setNotice('')}/>}}
     {listError && <div className="admin-error" role="alert">{listError}</div>}
     <section className="admin-directory" aria-label="Administrator assignments">
       <div className="admin-directory-header"><h2>Administrator assignments</h2><span>{loading || listError ? '—' : rows.length + ' total'}</span></div>
@@ -1077,6 +1204,11 @@ type ChecklistGalleryPage = {
 };
 
 export default function App() {
+  return <ConfirmationProvider><SurveyApp/></ConfirmationProvider>;
+}
+
+function SurveyApp() {
+  const confirm = useConfirmation();
   const { instance, accounts } = useMsal();
   const account = accounts[0];
   const [galleryPage, setGalleryPage] = useState(1);
@@ -1559,9 +1691,9 @@ export default function App() {
     setProjectModeTouched(false);
     setError('');
   };
-  const resetChanges = () => {
+  const resetChanges = async () => {
     if (!canResetChanges || !initialDraft || saving || saveLock.current || resolvingSavedProject) return;
-    if (!window.confirm('Reset all unsaved changes and restore the last saved checklist? Any files queued for upload will be discarded, and pending file removals will be undone.')) return;
+    if (!(await confirm({title:'Reset checklist changes?', message:'Restore the last saved checklist. Queued files will be discarded, and pending file removals will be undone.', action:'Reset changes', destructive:true}))) return;
     const packet = structuredClone(initialDraft.packet);
     const mode = initialDraft.projectMode;
     setDraft(packet);
@@ -1600,7 +1732,7 @@ export default function App() {
       return { ...current, [phaseId]: previous.includes(fileId)
         ? previous.filter(id => id !== fileId) : [...previous, fileId] };
     });
-  const deletePhase = (phaseId: number) => {
+  const deletePhase = async (phaseId: number) => {
     const phase = draft?.phases.find(item => item.phaseId === phaseId);
     if (!phase) return;
     const isSaved = Boolean(selected?.phases.some(item => item.phaseId === phaseId));
@@ -1617,7 +1749,7 @@ export default function App() {
       (stagedCount ? '\n' + stagedCount + ' queued file(s) will be discarded.' : '') +
       (isSaved ? '\n\nThe phase and its saved attachments will be removed only when you save or resubmit. Return to the checklist list without saving to keep them.' :
         '\n\nThis phase has not been saved. No stored records or files will be deleted.');
-    if (!window.confirm(message)) return;
+    if (!(await confirm({title:'Remove phase?', message, action:'Remove phase', destructive:true}))) return;
     setError('');
     setCollapsedPhaseIds(ids => ids.filter(id => id !== phaseId));
     setDraft(current => current ? { ...current, phases: current.phases.filter(p => p.phaseId !== phaseId) } : null);
@@ -1944,20 +2076,43 @@ export default function App() {
   const lastRow = filtered.length ? firstRow + filtered.length - 1 : 0;
   const paginationDisabled = galleryPending || !currentGallery || Boolean(currentGalleryError);
 
+  const leaveChecklist = async (target: 'checklists' | 'admin' | 'signout' = 'checklists') => {
+    if (saving || saveLock.current || (target === 'admin' && !access?.isGlobalAdmin)) return;
+    if ((dirty || partialSave) && !(await confirm({title:'Leave checklist?', message:partialSave ? 'Some changes have already been saved. Remaining queued files and unsaved changes will be discarded if you leave.' : 'Your unsaved checklist changes will be discarded.', action:target === 'signout' ? 'Sign out' : 'Leave checklist', destructive:true}))) return;
+    if (target === 'signout') { await instance.logoutRedirect({account}); return; }
+    openRequest.current++;
+    newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null;
+    setDraft(null); setSelected(null); setDetailLoaded(false); setLoading(false); setSavedDetailsNeedRefresh(false);
+    setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); setPartialSave(false);
+    setApprovalNotice(''); setAdminScreen(target === 'admin'); refresh();
+  };
+  const displayName = account?.name?.trim() || account?.username || 'Signed out';
+  const userInitials = displayName.split(/[ .@]+/).filter(Boolean).slice(0,2).map(word => word[0].toUpperCase()).join('');
+  const roleName = access?.isGlobalAdmin ? 'Global Admin' : isAdmin ? 'Regional Admin' : access ? 'Standard User' : 'Checking access…';
   return <>
-    <header className="app-header"><div className="brand"><img className="brand-mark" src="/bge-logo.svg" alt="BGE" width={36} height={36}/><span>Survey Field Packet Checklist</span></div><span>{account?.username ?? 'Microsoft sign-in required'}</span></header>
+    <header className="app-header ui-app-header">
+      <div className="brand"><img className="brand-mark" src="/bge-logo.svg" alt="BGE" width={36} height={36}/><span className="ui-brand-text"><strong>Survey Field Packet</strong><small>Checklist Management</small></span></div>
+      {account && <nav className="ui-navigation" aria-label="Main navigation">
+        <button type="button" className={!adminScreen ? 'is-current' : ''} aria-current={!adminScreen ? 'page' : undefined} disabled={saving} onClick={() => { if (adminScreen || selected || draft) void leaveChecklist(); }}><AdminIcon name="clipboard"/> <span>Checklists</span></button>
+        {access?.isGlobalAdmin && <button type="button" className={adminScreen ? 'is-current' : ''} aria-current={adminScreen ? 'page' : undefined} disabled={saving} onClick={() => { if (!adminScreen) void leaveChecklist('admin'); }}><AdminIcon name="shield"/> <span>Administration</span></button>}
+      </nav>}
+      {account ? <div className="ui-header-right">
+        <details className="ui-header-menu ui-help-menu"><summary aria-label="Help" title="Help"><AdminIcon name="help" size={21}/></summary><div className="ui-menu-content"><strong>Using field packets</strong><p>Create a checklist, add phases and survey tasks, then submit for approval.</p><p>Use the status cards to find returned or completed requests. Your access depends on your assignments.</p><p className="muted">Contact Technology Solutions for access or workflow support.</p></div></details>
+        <details className="ui-header-menu"><summary aria-label="Account menu"><span className="ui-profile-avatar">{userInitials}</span><span className="ui-profile-label">{displayName}</span><AdminIcon name="chevron" size={14}/></summary>
+          <div className="ui-menu-content"><strong>{displayName}</strong><small>{account.username}</small><div className="ui-profile-role"><AdminIcon name={isAdmin ? 'shield' : 'users'} size={16}/>{roleName}</div>
+          {access && !access.isGlobalAdmin && access.adminRegions.length > 0 && <p>Assigned regions: {access.adminRegions.join(', ')}{access.adminLocations.length > 0 ? ' · SE locations: ' + access.adminLocations.join(', ') : ''}</p>}
+          <button type="button" className="ui-secondary ui-signout" disabled={saving} onClick={() => void leaveChecklist('signout')}><AdminIcon name="logout" size={17}/> Sign out</button></div>
+        </details>
+      </div> : <span className="muted">Microsoft sign-in required</span>}
+    </header>
     <main className={account && draft ? 'page page-editor' : account && selected ? 'page page-editor page-readonly' : account && adminScreen && access?.isGlobalAdmin ? 'page page-admin' : account ? 'page page-home' : 'page'}>
       {!account ? <section className="panel"><h1>Survey Field Packet Checklist</h1><p>Sign in to view survey checklists from Azure SQL.</p><button onClick={() => void instance.loginRedirect({ scopes })}>Sign in with Microsoft</button></section> : <>
         {error && <p role="alert" style={{ color: '#b42318' }}>{error}</p>}
-        {approvalNotice && <div className={'approval-notice' + (approvalNoticeWarning ? ' approval-notice-warning' : '')}>
-          <span role={approvalNoticeWarning ? 'alert' : 'status'}>{approvalNotice}</span>
-          <button type="button" className="approval-notice-dismiss" aria-label="Dismiss notification" title="Dismiss notification"
-            onClick={() => setApprovalNotice('')}>×</button>
-        </div>}
-        {loading && <p role="status">Loading survey data…</p>}
+        {approvalNotice && <FeedbackToast message={approvalNotice} warning={approvalNoticeWarning} onDismiss={() => setApprovalNotice('')}/>}
+        {loading && <span className="ui-sr-only" role="status">Loading survey data…</span>}
 
         {adminScreen && access?.isGlobalAdmin ? <AdminManagement token={accessToken} regions={regionOptions} regionsLoading={regionOptionsLoading} regionsError={regionOptionsError} locations={locationOptions} locationsLoading={locationsLoading} locationsError={locationOptionsError} onBack={() => { setAdminScreen(false); refresh(); }} onChanged={refresh}/> : draft ? <>
-          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { if (dirty && !window.confirm('You have unsaved changes. Discard them and return to the checklist list?')) return; openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setSavedDetailsNeedRefresh(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Back to checklists</button>{!draft.id && <h1>New Field Packet Checklist</h1>}{draft.id > 0 && <StatusBadge status={draft.status}/>}</div>
+          <ChecklistHeading packet={draft} editing ready attachmentCounts={attachmentCounts} regions={regionOptions} locations={locationOptions} onBack={() => void leaveChecklist()}/>
           <div className="form" key={resetRevision}>
             <section className="panel general-info-panel" inert={saving}>
               <h2>General Information</h2>
@@ -2142,7 +2297,7 @@ export default function App() {
             </footer>
           </div>
         </> : !selected ? <>
-          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{galleryPending ? 'Loading checklists…' : currentGalleryError ? 'Unable to refresh checklists' : matchingTotal + ' of ' + galleryTotal + (status === 'complete' ? ' completed checklists' : ' open checklists')}</p></div><div className="toolbar">{access?.isGlobalAdmin && <button className="home-secondary-button" onClick={() => setAdminScreen(true)}>Administration</button>}<button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button className="home-secondary-button" onClick={refresh} disabled={galleryPending}>Refresh</button></div></div>
+          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{galleryPending ? 'Loading checklists…' : currentGalleryError ? 'Unable to refresh checklists' : matchingTotal + ' of ' + galleryTotal + (status === 'complete' ? ' completed checklists' : ' open checklists')}</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button className="home-secondary-button" onClick={refresh} disabled={galleryPending}>Refresh</button></div></div>
           <div className="home-status-filters" role="group" aria-label="Filter checklists by status">
             {statusFilters.map(option => <button type="button" key={option.key}
               className={'home-status-filter home-status-' + option.tone + (status === option.key ? ' is-active' : '')}
@@ -2268,14 +2423,9 @@ export default function App() {
             </div>
           </footer>
         </> : <>
-          <div className="toolbar editor-heading">
-            <button type="button" onClick={() => { openRequest.current++; setSelected(null); setSavedDetailsNeedRefresh(false); setError(''); }}>← Back to checklists</button>
-            {savedDetailsNeedRefresh ? <>
-              <span className="muted">Status not verified</span>
-              <button type="button" disabled={loading || saving} onClick={() => void open(selected, true)}>Reload checklist</button>
-            </> : <StatusBadge status={selected.status}/>}
-            <span className="muted checklist-readonly-note">{savedDetailsNeedRefresh ? 'Read-only until saved details are refreshed' : 'Read-only · Editing requires permission and Pending Changes status'}</span>
-          </div>
+          <ChecklistHeading packet={selected} ready={detailLoaded} unverified={savedDetailsNeedRefresh} attachmentCounts={attachmentCounts} regions={regionOptions} locations={locationOptions} onBack={() => void leaveChecklist()}>
+            {savedDetailsNeedRefresh ? <button type="button" className="ui-secondary" disabled={loading || saving} onClick={() => void open(selected, true)}>Reload checklist</button> : <span className="ui-readonly" title="Editing requires permission and Pending Changes status"><AdminIcon name="lock" size={14}/> Read-only</span>}
+          </ChecklistHeading>
           <div className="form packet-detail">
             <section className="panel general-info-panel">
               <h2>General Information</h2>

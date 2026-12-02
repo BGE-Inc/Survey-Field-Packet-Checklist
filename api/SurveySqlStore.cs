@@ -53,7 +53,7 @@ sealed partial class SurveySqlStore(IConfiguration config, IHttpContextAccessor 
         string? SiteAccess, string? Comments, string? ProjectManagerNumber,
         string? SecondaryApproverNumber, string? TechNumbersJson, string? CreatedByNumber,
         string? Region, string? ApproverComments, string? Location,
-        DateTime? CreatedAtUtc, int PhaseCount, string? EarliestDueDate, string? LocationName);
+        DateTime? CreatedAtUtc, int PhaseCount, string? EarliestDueDate, string? LocationName, string? ApprovalDispatchStatus);
 
     // These values are taken only from the API's validated Entra access token.
     // The SPA's displayed username is not an authenticated API identity claim.
@@ -224,7 +224,8 @@ sealed partial class SurveySqlStore(IConfiguration config, IHttpContextAccessor 
             [], row.Region, row.ApproverComments, row.Location,
             row.CreatedAtUtc, row.PhaseCount, row.EarliestDueDate, row.LocationName,
             string.Equals(row.CreatedByNumber?.Trim(), access.EmployeeNumber, StringComparison.OrdinalIgnoreCase),
-            CanManage(row, access) && string.Equals(row.Status.Trim(), "Pending Changes", StringComparison.OrdinalIgnoreCase));
+            CanManage(row, access) && string.Equals(row.Status.Trim(), "Pending Changes", StringComparison.OrdinalIgnoreCase),
+            row.ApprovalDispatchStatus);
     }
 
     private const string PacketColumns = """
@@ -233,7 +234,7 @@ sealed partial class SurveySqlStore(IConfiguration config, IHttpContextAccessor 
         c.TechNumbersJson, c.CreatedByNumber, c.Region, c.ApproverComments, c.[Location],
         c.CreatedAtUtc, phaseStats.PhaseCount,
         CONVERT(char(10), phaseStats.EarliestDueDate, 23) AS EarliestDueDate,
-        loc.LocationName
+        loc.LocationName, c.ApprovalDispatchStatus
         """;
 
     private const string PacketSummaryJoins = """
@@ -255,7 +256,7 @@ sealed partial class SurveySqlStore(IConfiguration config, IHttpContextAccessor 
             DbString(reader, 6), DbString(reader, 7), DbString(reader, 8), DbString(reader, 9),
             DbString(reader, 10), DbString(reader, 11), DbString(reader, 12),
             reader.IsDBNull(13) ? null : DateTime.SpecifyKind(reader.GetDateTime(13), DateTimeKind.Utc),
-            reader.GetInt32(14), DbString(reader, 15), DbString(reader, 16));
+            reader.GetInt32(14), DbString(reader, 15), DbString(reader, 16), DbString(reader, 17));
 
     private static async Task<List<StoredPacket>> ReadPacketRows(
         SqlConnection connection, int id, string employeeNumber, CancellationToken ct)
@@ -961,4 +962,4 @@ sealed record SurveyPacket(int Id, string JobNames, string JobNumbers, string St
     string CreatedBy, string SiteAccess, string Comments,
     SurveyPerson? ProjectManager, SurveyPerson[] Techs, SurveyPerson? SecondaryApprover,
     SurveyPhase[] Phases, string? Region, string? ApproverComments, string? Location,
-    DateTime? CreatedAtUtc, int PhaseCount, string? EarliestDueDate, string? LocationName, bool? IsMine, bool CanEdit);
+    DateTime? CreatedAtUtc, int PhaseCount, string? EarliestDueDate, string? LocationName, bool? IsMine, bool CanEdit, string? ApprovalDispatchStatus);
