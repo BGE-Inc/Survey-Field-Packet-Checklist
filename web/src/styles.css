@@ -905,3 +905,18 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
 .page-editor .region-location-row .region-selected-chip{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .page-editor .region-location-row .region-select-control{min-height:36px;height:auto}
 @media(max-width:480px){.page-editor .region-location-row.has-location{grid-template-columns:minmax(0,1fr)}}
+
+/* Vantagepoint phase and task labels share the available width. */
+.page-editor .form .phase-top.has-project-task{
+  grid-template-columns:minmax(0,1.25fr) minmax(0,1.25fr) minmax(140px,.75fr);
+  align-items:start;
+}
+.page-editor .form .phase-top select{width:100%;min-width:0}
+@media(max-width:1100px){
+  .page-editor .form .phase-top.has-project-task{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .page-editor .form .phase-top.has-project-task > .field:last-child{grid-column:1 / -1}
+}
+@media(max-width:700px){
+  .page-editor .form .phase-top.has-project-task{grid-template-columns:minmax(0,1fr)}
+  .page-editor .form .phase-top.has-project-task > .field{grid-column:auto;grid-row:auto}
+}
