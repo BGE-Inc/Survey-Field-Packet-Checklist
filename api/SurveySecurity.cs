@@ -151,7 +151,7 @@ sealed partial class SurveySqlStore
         // transaction. Serialize admin changes to protect the final Global Admin.
         if (!(await LoadAccess(connection, null, ct, actor)).IsGlobalAdmin)
             throw new SurveyAccessDeniedException("Global Admin access is required.");
-        await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct, IsolationLevel.Serializable);
+        await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         await using (var lockCommand = new SqlCommand(
             "SELECT COUNT_BIG(*) FROM dbo.Survey_FieldPacketAdmins WITH (TABLOCKX, HOLDLOCK)", connection, tx))
             await lockCommand.ExecuteScalarAsync(ct);
