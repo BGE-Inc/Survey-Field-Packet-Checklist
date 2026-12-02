@@ -139,7 +139,7 @@ type PickerProps<T> = {
   multiple?: boolean; clearable?: boolean; disabled?: boolean;
   query?: string; onQuery?: (query: string) => void;
   loading?: boolean; error?: string; emptyMessage?: string;
-  remote?: boolean; searchPlaceholder?: string;
+  remote?: boolean;
 };
 
 // One accessible searchable picker for every dropdown in the application.
@@ -147,7 +147,7 @@ type PickerProps<T> = {
 function Picker<T>({ label, options, selected, onChange, placeholder,
   multiple = false, clearable = true, disabled = false, query: controlledQuery,
   onQuery, loading = false, error = '', emptyMessage = 'No matching options',
-  remote = false, searchPlaceholder = 'Search another option' }: PickerProps<T>) {
+  remote = false }: PickerProps<T>) {
   const [localQuery, setLocalQuery] = useState('');
   const query = controlledQuery ?? localQuery;
   const changeQuery = onQuery ?? setLocalQuery;
@@ -257,7 +257,7 @@ function Picker<T>({ label, options, selected, onChange, placeholder,
   return <div className="field unified-picker" ref={root}
     onBlur={event => { const target = event.relatedTarget as Node | null; if (!target || (!root.current?.contains(target) && !menu.current?.contains(target))) close(); }}>
     <label htmlFor={id}>{label}</label>
-    <div ref={control} className={'picker-control unified-picker-control' + (disabled ? ' picker-disabled' : '')}
+    <div ref={control} className={'picker-control unified-picker-control' + (disabled ? ' picker-disabled' : '') + (selected.length && !isOpen ? ' picker-compact' : '')}
       onClick={() => { if (!disabled) { input.current?.focus(); openMenu(); } }}>
       {selected.map(item => <span className="picker-chip unified-picker-chip" key={item.key} title={item.label}>
         <span>{item.label}</span>
@@ -269,7 +269,7 @@ function Picker<T>({ label, options, selected, onChange, placeholder,
       <input id={id} ref={input} value={query} type="text" role="combobox" disabled={disabled}
         aria-expanded={isOpen} aria-controls={isOpen ? id + '-options' : undefined} aria-autocomplete="list"
         aria-activedescendant={isOpen && !loading && !error && matches[active] ? id + '-option-' + active : undefined}
-        autoComplete="off" placeholder={selected.length ? searchPlaceholder : placeholder}
+        autoComplete="off" placeholder={selected.length ? '' : placeholder}
         onFocus={openMenu} onChange={event => { changeQuery(event.target.value); openMenu(); }}
         onKeyDown={onKeyDown}/>
       <button type="button" className="picker-chevron" disabled={disabled}
@@ -332,7 +332,7 @@ function PeoplePicker({ label, multiple = false, value, onChange, token }: { lab
     options={resultQuery === query ? matches.map(option) : []} onChange={onChange}
     query={query} onQuery={setQuery} remote loading={query.trim().length >= 2 && (loading || resultQuery !== query)}
     error={resultQuery === query ? message : ''}
-    placeholder="Search employees by name or email" searchPlaceholder="Search another person"
+    placeholder="Search employees by name or email"
     emptyMessage={query.trim().length < 2 ? 'Type at least 2 characters to find employees.' : 'No matching active employees'}/>;
 }
 type PhaseFile = { id: string; name: string; size: number; url: string };
@@ -508,10 +508,10 @@ function ReadOnlyPhaseAttachments({ packetId, phaseId, token, onCount }: {
 
 type CatalogOption = string | { value: string; label: string };
 function CatalogCombo({ label, value, options, onChange, disabled = false, placeholder,
-  loading = false, error = '', clearable = true, emptyMessage, searchPlaceholder }: {
+  loading = false, error = '', clearable = true, emptyMessage }: {
   label: string; value: string; options: CatalogOption[]; onChange: (value: string) => void;
   disabled?: boolean; placeholder?: string; loading?: boolean; error?: string; clearable?: boolean;
-  emptyMessage?: string; searchPlaceholder?: string;
+  emptyMessage?: string;
 }) {
   const items = options.map(option => typeof option === 'string'
     ? { key: option, label: option, value: option }
@@ -519,7 +519,7 @@ function CatalogCombo({ label, value, options, onChange, disabled = false, place
   const selected = value ? [items.find(item => item.value === value) ?? { key: value, label: value, value }] : [];
   return <Picker label={label} selected={selected} options={items} onChange={values => onChange(values[0] ?? '')}
     placeholder={placeholder ?? 'Select ' + label.replace(/\s*\*$/, '').toLowerCase()}
-    searchPlaceholder={searchPlaceholder ?? 'Search another option'} disabled={disabled}
+    disabled={disabled}
     loading={loading} error={error} emptyMessage={emptyMessage} clearable={clearable}/>;
 }
 type ProjectOption = { projectNumber: string; projectName: string };
@@ -541,7 +541,7 @@ function ProjectCombo({ selected, query, options, loading, error, onQuery, onSel
   return <Picker label="Project *" selected={selected ? [option(selected)] : []}
     options={options.map(option)} onChange={values => onSelect(values[0] ?? null)}
     query={query} onQuery={onQuery} remote loading={loading} error={error}
-    placeholder="Search active project number or name" searchPlaceholder="Search another project"
+    placeholder="Search active project number or name"
     emptyMessage="No matching active projects"/>;
 }
 
@@ -1283,7 +1283,7 @@ export default function App() {
                     options={regionOptions.map(option => ({ value: option.code, label: option.code + ' — ' + option.name }))}
                     placeholder={regionOptionsError ? 'Region unavailable' : regionOptions.length ? 'Select region' : 'Loading regions…'}
                     disabled={!regionOptions.length && !draft.region}
-                    error={regionOptionsError} searchPlaceholder="Search another region"
+                    error={regionOptionsError}
                     onChange={region => updateDraft({ region, location: region === 'SE' && draft.region === 'SE' ? draft.location : null })}/>
                   {regionOptionsError && <span className="region-field-error" role="alert">{regionOptionsError}</span>}
                 </div>
@@ -1292,7 +1292,7 @@ export default function App() {
                     options={locationOptions.map(option => ({ value: option.code, label: option.name }))}
                     placeholder={locationOptionsError ? 'Location unavailable' : locationsLoading ? 'Loading locations…' : 'Select location'}
                     disabled={!locationOptions.length && !draft.location}
-                    loading={locationsLoading} error={locationOptionsError} searchPlaceholder="Search another location"
+                    loading={locationsLoading} error={locationOptionsError}
                     onChange={location => updateDraft({ location: location || null })}/>
                   {locationOptionsError && <span className="region-field-error" role="alert">{locationOptionsError}</span>}
                 </div>}
@@ -1375,7 +1375,7 @@ export default function App() {
                     <div className="field" {...fieldValidation("phase-" + p.phaseId)}>
                       <CatalogCombo label="Phase *" value={phaseWaitingForProject || resolvingSavedProject ? '' : p.phase}
                         options={availablePhases} placeholder={phasePlaceholder}
-                        disabled={phaseSelectionDisabled} searchPlaceholder="Search another phase"
+                        disabled={phaseSelectionDisabled}
                         onChange={phase => updatePhase(p.phaseId, { phase, task: null, phaseOther: phase === OTHER_PHASE ? p.phaseOther ?? '' : null })}/>
                       {projectMode === 'existing' && projectPhaseError && <span className="region-field-error" role="alert">{projectPhaseError}</span>}
                     </div>
@@ -1384,7 +1384,7 @@ export default function App() {
                         options={projectTasksForPhase(p.phase, availableProjectTasks)}
                         placeholder={projectTasksLoading ? 'Loading tasks…' : projectTaskError ? 'Tasks unavailable' : projectTasksForPhase(p.phase, availableProjectTasks).length ? 'Select task (optional)' : 'No tasks available'}
                         disabled={!projectTasksForPhase(p.phase, availableProjectTasks).length && !p.task}
-                        loading={projectTasksLoading} error={projectTaskError} searchPlaceholder="Search another task"
+                        loading={projectTasksLoading} error={projectTaskError}
                         onChange={task => updatePhase(p.phaseId, { task: task || null })}/>
                       {projectTaskError && <span className="region-field-error" role="alert">{projectTaskError}</span>}
                     </div>}
