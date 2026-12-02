@@ -953,3 +953,11 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
 .unified-picker-options .picker-option strong{font-size:13px;font-weight:400}
 .unified-picker-options .picker-option[aria-selected="true"] strong{font-weight:600}
 .page-editor .form [data-invalid="true"] .unified-picker .picker-control input{border:0;box-shadow:none}
+
+/* A closed picker with a selection needs room only for its selected chips.
+   Keep the search input focusable for keyboard access; it returns to the
+   normal layout when the user opens the picker to search or add values. */
+.unified-picker-control.picker-compact input[role="combobox"]{
+  position:absolute;left:6px;top:50%;transform:translateY(-50%);
+  opacity:0;pointer-events:none;
+}
