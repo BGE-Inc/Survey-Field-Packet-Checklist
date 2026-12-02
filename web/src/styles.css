@@ -466,7 +466,7 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
 .form .phase-card-body[hidden]{display:none}
 .form .phase-top{
   display:grid;grid-template-columns:minmax(0,1.4fr) minmax(150px,.8fr);
-  align-items:end;gap:12px;
+  align-items:start;gap:12px;
 }
 .form .phase-card .field{min-width:0}
 .form .phase-card .field input{
@@ -920,3 +920,8 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
   .page-editor .form .phase-top.has-project-task{grid-template-columns:minmax(0,1fr)}
   .page-editor .form .phase-top.has-project-task > .field{grid-column:auto;grid-row:auto}
 }
+
+/* Placeholder text is guidance, not a phase option. Keep labels aligned. */
+.page-editor .form .phase-top select.phase-select-placeholder{color:#716e73}
+.page-editor .form .phase-top select:disabled{background:#f5f4f6;color:#716e73;cursor:not-allowed;opacity:1}
+.page-editor .form .phase-top select option{color:#242424}
