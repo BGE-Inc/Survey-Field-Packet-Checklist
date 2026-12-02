@@ -5,6 +5,27 @@ import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { scopes } from './auth';
 import type { Packet, Phase, Person, SurveyTask } from './types';
 
+// Compare only editable values, normalizing optional empty fields. Loading
+// catalog labels, expanding cards and searching pickers are not user edits.
+function editableChecklistSnapshot(packet: Packet, differentApprover: boolean, projectMode: 'existing' | 'new') {
+  const personKey = (person?: Person | null) => person
+    ? person.number || person.email || String(person.id) : null;
+  return JSON.stringify({
+    projectMode, differentApprover,
+    jobNames: packet.jobNames, jobNumbers: packet.jobNumbers,
+    region: packet.region || '', location: packet.location || '',
+    siteAccess: packet.siteAccess || '', comments: packet.comments || '',
+    projectManager: personKey(packet.projectManager),
+    secondaryApprover: personKey(packet.secondaryApprover),
+    techs: (packet.techs ?? []).map(personKey),
+    phases: packet.phases.map(phase => ({
+      phaseId: phase.phaseId, phase: phase.phase, phaseOther: phase.phaseOther || '',
+      task: phase.task || '', dueDate: phase.dueDate || '',
+      tasks: phase.tasks.map(task => ({ type: task.type, subType: task.subType, notes: task.notes }))
+    }))
+  });
+}
+
 function checklistStatusTone(status: string) {
   switch (status.trim().toLowerCase()) {
     case 'pending changes': return 'changes';
@@ -600,7 +621,7 @@ export default function App() {
     const timer = window.setTimeout(() => setApprovalNotice(''), 8000);
     return () => window.clearTimeout(timer);
   }, [approvalNotice, approvalNoticeWarning]);
-  const initialDraft = useRef<string>('');
+  const [initialDraft, setInitialDraft] = useState<{ packet: Packet; projectMode: 'existing' | 'new' } | null>(null);
   const projectsByMode = useRef({ existing: { jobNumbers: '', jobNames: '' }, new: { jobNumbers: '', jobNames: '' } });
   const [resolvingSavedProject, setResolvingSavedProject] = useState(false);
   const saveLock = useRef(false);
@@ -610,8 +631,9 @@ export default function App() {
   const reportAttachmentCount = useCallback((phaseId: number, count: number | undefined) => {
     setAttachmentCounts(current => current[phaseId] === count ? current : { ...current, [phaseId]: count });
   }, []);
-  const dirty = Boolean(draft && (JSON.stringify(draft) !== initialDraft.current ||
-    differentApprover !== Boolean(draft.secondaryApprover) ||
+  const dirty = Boolean(draft && (
+    (initialDraft && editableChecklistSnapshot(draft, differentApprover, projectMode) !==
+      editableChecklistSnapshot(initialDraft.packet, Boolean(initialDraft.packet.secondaryApprover), initialDraft.projectMode)) ||
     Object.values(stagedAttachments).some(files => files.length) ||
     Object.values(queuedFileDeletes).some(files => files.length)));
   const phaseProjectNumber = draft && projectMode === 'existing' && !resolvingSavedProject ? draft.jobNumbers : '';
@@ -759,6 +781,7 @@ export default function App() {
   useEffect(() => {
     if (!draft?.id || !draft.jobNumbers || projectModeTouched || !account) return;
     const controller = new AbortController();
+    const checklistId = draft.id;
     const number = draft.jobNumbers;
     const savedName = draft.jobNames;
     void (async () => {
@@ -774,7 +797,12 @@ export default function App() {
         if (match) {
           const project = { jobNumbers: match.projectNumber, jobNames: match.projectName };
           projectsByMode.current = { existing: project, new: { jobNumbers: '', jobNames: '' } };
-          setDraft(current => current && current.jobNumbers === number ? { ...current, ...project } : current);
+          // Hydration updates the baseline only for the automatically resolved
+          // project fields. Never reset the baseline for other user edits.
+          setInitialDraft(current => current && current.packet.id === checklistId && current.packet.jobNumbers === number
+            ? { packet: { ...current.packet, ...project }, projectMode: 'existing' } : current);
+          setDraft(current => current && current.id === checklistId && current.jobNumbers === number
+            ? { ...current, ...project } : current);
           setProjectMode('existing');
         } else {
           projectsByMode.current = { existing: { jobNumbers: '', jobNames: '' }, new: { jobNumbers: number, jobNames: savedName } };
@@ -951,7 +979,7 @@ export default function App() {
     setAttachmentsRevision(0);
     setSaveProgress('');
     setDifferentApprover(Boolean(packet.secondaryApprover));
-    initialDraft.current = JSON.stringify(packet);
+    setInitialDraft({ packet: structuredClone(packet), projectMode: packet.id ? 'new' : 'existing' });
     projectsByMode.current = { existing: { jobNumbers: '', jobNames: '' }, new: { jobNumbers: packet.jobNumbers, jobNames: packet.jobNames } };
     setResolvingSavedProject(Boolean(packet.id && packet.jobNumbers));
     setValidationAttempted(false);
@@ -991,7 +1019,7 @@ export default function App() {
       phase.tasks.length + (phase.tasks.length === 1 ? ' survey task' : ' survey tasks') +
       (isSaved ? '\n' + attachmentSummary : '') +
       (stagedCount ? '\n' + stagedCount + ' queued file(s) will be discarded.' : '') +
-      (isSaved ? '\n\nThe phase and its saved attachments will be removed only when you save or resubmit. Cancel the checklist before saving to keep them.' :
+      (isSaved ? '\n\nThe phase and its saved attachments will be removed only when you save or resubmit. Return to the checklist list without saving to keep them.' :
         '\n\nThis phase has not been saved. No stored records or files will be deleted.');
     if (!window.confirm(message)) return;
     setError('');
@@ -1256,7 +1284,7 @@ export default function App() {
         {loading && <p role="status">Loading survey data…</p>}
 
         {draft ? <>
-          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { if (dirty && !window.confirm('Discard unsaved changes and queued files?')) return; openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Cancel</button><h1>{draft.id ? 'Checklist #' + draft.id : 'New Field Packet Checklist'}</h1>{draft.id > 0 && <StatusBadge status={draft.status}/>}</div>
+          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { if (dirty && !window.confirm('You have unsaved changes. Discard them and return to the checklist list?')) return; openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Back to checklists</button><h1>{draft.id ? 'Checklist #' + draft.id : 'New Field Packet Checklist'}</h1>{draft.id > 0 && <StatusBadge status={draft.status}/>}</div>
           <div className="form">
             <section className="panel general-info-panel" inert={saving}>
               <h2>General Information</h2>
