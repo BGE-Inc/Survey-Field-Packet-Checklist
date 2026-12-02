@@ -647,6 +647,7 @@ export default function App() {
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
   const [loading, setLoading] = useState(false);
   const [detailLoaded, setDetailLoaded] = useState(false);
+  const [savedDetailsNeedRefresh, setSavedDetailsNeedRefresh] = useState(false);
   const phaseScrollRef = useRef<HTMLDivElement>(null);
   const openRequest = useRef(0);
   const newlyCreatedChecklistId = useRef<number | null>(null);
@@ -744,38 +745,39 @@ export default function App() {
     finally { setLoading(false); }
   };
   useEffect(() => { if (account) void refresh(); }, [account?.homeAccountId]);
-  const open = async (packet: Packet) => {
+  const loadChecklist = async (id: number): Promise<Packet> => {
+    const token = await accessToken();
+    const [packetResponse, phaseResponse] = await Promise.all([
+      fetch('/api/packets/' + id, { headers: { Authorization: 'Bearer ' + token } }),
+      fetch('/api/packets/' + id + '/phases', { headers: { Authorization: 'Bearer ' + token } })
+    ]);
+    if (!packetResponse.ok || !phaseResponse.ok)
+      throw new Error('Unable to load this checklist or its phases (HTTP ' +
+        (packetResponse.ok ? phaseResponse.status : packetResponse.status) + ').');
+    const detail = await packetResponse.json() as { item?: Packet };
+    const phaseData = await phaseResponse.json() as { items?: Phase[] };
+    if (!detail.item) throw new Error('The checklist API returned an empty record.');
+    return { ...detail.item, phases: phaseData.items ?? [] };
+  };
+
+  const open = async (packet: Packet, retrySavedDetails = false) => {
     const requestId = ++openRequest.current;
-    setDetailLoaded(false);
-    setAttachmentCounts({});
-    setSelected(packet);
+    if (!retrySavedDetails) {
+      setDetailLoaded(false);
+      setSavedDetailsNeedRefresh(false);
+      setApprovalNotice('');
+      setAttachmentCounts({});
+      setSelected(packet);
+    }
     setLoading(true);
     setError('');
     try {
-      // Retrieve fresh status and phases together. The listing can be stale
-      // if an approval decision has changed this checklist since refresh.
-      const token = await accessToken();
-      const [packetResponse, phaseResponse] = await Promise.all([
-        fetch('/api/packets/' + packet.id, {
-          headers: { Authorization: 'Bearer ' + token }
-        }),
-        fetch('/api/packets/' + packet.id + '/phases', {
-          headers: { Authorization: 'Bearer ' + token }
-        })
-      ]);
-      if (!packetResponse.ok || !phaseResponse.ok)
-        throw new Error('Unable to load this checklist or its phases (HTTP ' +
-          (packetResponse.ok ? phaseResponse.status : packetResponse.status) + ').');
-      // The SQL API returns the saved checklist and its phases as native records.
-      // Phase attachments are resolved separately using the SQL phase row ID.
-      const detail = await packetResponse.json() as { item?: Packet };
-      const phaseData = await phaseResponse.json() as { items?: Phase[] };
+      const fullPacket = await loadChecklist(packet.id);
       if (requestId !== openRequest.current) return;
-      if (!detail.item) throw new Error('The checklist API returned an empty record.');
-      const fullPacket: Packet = {
-        ...detail.item,
-        phases: phaseData.items ?? []
-      };
+      setSavedDetailsNeedRefresh(false);
+      setPackets(current => current.some(item => item.id === fullPacket.id)
+        ? current.map(item => item.id === fullPacket.id ? fullPacket : item)
+        : [...current, fullPacket]);
       setSelected(fullPacket);
       setExpandedDetailPhaseIds(fullPacket.phases.length ? [fullPacket.phases[0].phaseId] : []);
       setDetailLoaded(true);
@@ -1008,6 +1010,7 @@ export default function App() {
       phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, tasks: p.tasks.filter(t => t.id !== taskId) } : p)
     } : null);
   const edit = (packet: Packet) => {
+    setSavedDetailsNeedRefresh(false);
     setApprovalNotice('');
     setCollapsedPhaseIds(packet.phases.slice(1).map(phase => phase.phaseId));
     newlyCreatedChecklistId.current = null;
@@ -1239,6 +1242,7 @@ export default function App() {
       // returned successfully; SQL saves alone never start the approval flow.
       let handoffNotice = '';
       let handoffWarning = false;
+      let handoffAccepted = false;
       if (submitForApproval) {
         setSaveProgress('Submitting saved checklist for approval…');
         try {
@@ -1261,6 +1265,7 @@ export default function App() {
             handoffNotice = 'Checklist #' + savedChecklistId +
               ' and all attachments were saved. Power Automate approval is not configured yet.';
           } else {
+            handoffAccepted = true;
             handoffNotice = 'Checklist #' + savedChecklistId +
               ' and all attachments were saved and submitted for approval.';
           }
@@ -1273,15 +1278,59 @@ export default function App() {
       } else {
         handoffNotice = 'Checklist #' + savedChecklistId + ' was updated and remains Pending Changes. No approval was sent.';
       }
-      setAttachmentsRevision(value => value + 1);
+      // The save and attachment operations have completed. Refresh this record,
+      // not the gallery, and never report a read-back failure as a failed save.
       setStagedAttachments({});
       setQueuedFileDeletes({});
       newlyCreatedChecklistId.current = null;
       newlyCreatedPayload.current = null;
-      setDraft(null);
-      setSelected(null);
-      setSaveProgress('Refreshing the checklist list…');
-      await refresh();
+      setSaveProgress('Refreshing saved checklist…');
+      const savedSnapshot: Packet = {
+        ...draft, id: savedChecklistId,
+        status: handoffAccepted || !draft.id ? 'Pending Approval' : draft.status,
+        secondaryApprover: differentApprover ? draft.secondaryApprover ?? null : null,
+        location: draft.region === 'SE' ? draft.location ?? null : null
+      };
+      try {
+        const fullPacket = await loadChecklist(savedChecklistId);
+        setSavedDetailsNeedRefresh(false);
+        setSelected(fullPacket);
+        setDetailLoaded(true);
+        setPackets(current => current.some(item => item.id === fullPacket.id)
+          ? current.map(item => item.id === fullPacket.id ? fullPacket : item)
+          : [...current, fullPacket]);
+        if (fullPacket.status.trim().toLowerCase() === 'pending changes') {
+          // Preserve the editor and expanded phases. Saved data is the new
+          // baseline; subsequent saves use the fresh SQL phase list.
+          setDraft(structuredClone(fullPacket));
+          setDifferentApprover(Boolean(fullPacket.secondaryApprover));
+          setInitialDraft({ packet: structuredClone(fullPacket), projectMode });
+          projectsByMode.current[projectMode] = { jobNumbers: fullPacket.jobNumbers, jobNames: fullPacket.jobNames };
+          setProjectModeTouched(true);
+          setResolvingSavedProject(false);
+          setValidationAttempted(false);
+          setValidationFocus(null);
+        } else {
+          setExpandedDetailPhaseIds(fullPacket.phases.filter(phase => !collapsedPhaseIds.includes(phase.phaseId)).map(phase => phase.phaseId));
+          setDraft(null);
+        }
+      } catch {
+        // The writes succeeded but current status is not verified. Show the
+        // saved snapshot read-only and offer a safe detail reload, not a retry
+        // of the submission or attachment operations.
+        setSelected(savedSnapshot);
+        setDetailLoaded(true);
+        setSavedDetailsNeedRefresh(true);
+        setExpandedDetailPhaseIds(savedSnapshot.phases.filter(phase => !collapsedPhaseIds.includes(phase.phaseId)).map(phase => phase.phaseId));
+        setDraft(null);
+        setPackets(current => current.some(item => item.id === savedSnapshot.id)
+          ? current.map(item => item.id === savedSnapshot.id ? savedSnapshot : item)
+          : [...current, savedSnapshot]);
+        handoffWarning = true;
+        handoffNotice += ' Saved details could not be refreshed. Reload this checklist to verify its current status.';
+      }
+      setAttachmentCounts({});
+      setAttachmentsRevision(value => value + 1);
       setApprovalNoticeWarning(handoffWarning);
       setApprovalNotice(handoffNotice);
     } catch (e) {
@@ -1314,7 +1363,7 @@ export default function App() {
     <main className={account && draft ? 'page page-editor' : account && selected ? 'page page-editor page-readonly' : account ? 'page page-home' : 'page'}>
       {!account ? <section className="panel"><h1>Survey Field Packet Checklist</h1><p>Sign in to view survey checklists from Azure SQL.</p><button onClick={() => void instance.loginRedirect({ scopes })}>Sign in with Microsoft</button></section> : <>
         {error && <p role="alert" style={{ color: '#b42318' }}>{error}</p>}
-        {approvalNotice && !draft && <div className={'approval-notice' + (approvalNoticeWarning ? ' approval-notice-warning' : '')}>
+        {approvalNotice && <div className={'approval-notice' + (approvalNoticeWarning ? ' approval-notice-warning' : '')}>
           <span role={approvalNoticeWarning ? 'alert' : 'status'}>{approvalNotice}</span>
           <button type="button" className="approval-notice-dismiss" aria-label="Dismiss notification" title="Dismiss notification"
             onClick={() => setApprovalNotice('')}>×</button>
@@ -1322,7 +1371,7 @@ export default function App() {
         {loading && <p role="status">Loading survey data…</p>}
 
         {draft ? <>
-          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { if (dirty && !window.confirm('You have unsaved changes. Discard them and return to the checklist list?')) return; openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Back to checklists</button><h1>{draft.id ? 'Checklist #' + draft.id : 'New Field Packet Checklist'}</h1>{draft.id > 0 && <StatusBadge status={draft.status}/>}</div>
+          <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { if (dirty && !window.confirm('You have unsaved changes. Discard them and return to the checklist list?')) return; openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setSavedDetailsNeedRefresh(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Back to checklists</button><h1>{draft.id ? 'Checklist #' + draft.id : 'New Field Packet Checklist'}</h1>{draft.id > 0 && <StatusBadge status={draft.status}/>}</div>
           <div className="form">
             <section className="panel general-info-panel" inert={saving}>
               <h2>General Information</h2>
@@ -1583,10 +1632,13 @@ export default function App() {
             })}</div>
         </> : <>
           <div className="toolbar editor-heading">
-            <button type="button" onClick={() => { openRequest.current++; setSelected(null); setError(''); }}>← Back to checklists</button>
+            <button type="button" onClick={() => { openRequest.current++; setSelected(null); setSavedDetailsNeedRefresh(false); setError(''); }}>← Back to checklists</button>
             <h1>Checklist #{selected.id}</h1>
-            <StatusBadge status={selected.status}/>
-            <span className="muted checklist-readonly-note">Read-only · Editing is available only when status is Pending Changes</span>
+            {savedDetailsNeedRefresh ? <>
+              <span className="muted">Status not verified</span>
+              <button type="button" disabled={loading || saving} onClick={() => void open(selected, true)}>Reload checklist</button>
+            </> : <StatusBadge status={selected.status}/>}
+            <span className="muted checklist-readonly-note">{savedDetailsNeedRefresh ? 'Read-only until saved details are refreshed' : 'Read-only · Editing is available only when status is Pending Changes'}</span>
           </div>
           <div className="form packet-detail">
             <section className="panel general-info-panel">
