@@ -1045,3 +1045,32 @@ button.survey-type-remove:not(.item):hover{background:#e9e0ed;color:#742774}
 .survey-readonly-check{color:#742774;font-weight:700}
 .readonly-survey-notes{padding-left:10px;border-left:2px solid #d8c6df}
 @media(max-width:700px){.survey-type-body{padding:9px}.survey-subtype-option{padding:9px}.survey-subtype-notes{margin-left:20px}}
+
+/* Gallery: compact, readable summary metadata and secondary filter actions. */
+.page-home button.home-secondary-button:not(.item){
+  background:#fff;color:#742774;border:1px solid #b99abe;
+  box-shadow:none;font-weight:600;
+}
+.page-home button.home-secondary-button:not(.item):hover:not(:disabled){background:#f5eef7;border-color:#742774}
+.home-filter-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px}
+.home-mine-filter{display:inline-flex;align-items:center;gap:8px;color:#323130;font-size:13px;font-weight:600;cursor:pointer}
+.home-mine-filter input[type="checkbox"]{width:17px;height:17px;margin:0;accent-color:#742774}
+.home-mine-filter:has(input:disabled){opacity:.65;cursor:default}
+.checklist-gallery .checklist-row{padding:14px 22px;align-items:start;gap:16px}
+.checklist-row-icon{margin-top:2px}
+.checklist-row-details{gap:5px}
+.checklist-row-title{white-space:normal;overflow-wrap:anywhere}
+.checklist-row-summary{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1.2fr)) minmax(0,1.2fr) minmax(46px,.5fr) minmax(0,1fr);
+  gap:10px 16px;margin-top:8px;min-width:0
+}
+.checklist-summary-field{display:flex;flex-direction:column;gap:3px;min-width:0}
+.checklist-summary-field > span{font-size:11px;color:#6b666d;font-weight:400;line-height:1.35}
+.checklist-summary-field > strong{font-size:13px;color:#323130;font-weight:500;line-height:1.4;overflow-wrap:anywhere}
+.checklist-row-end{align-self:stretch;justify-content:space-between}
+@media(max-width:1050px){.checklist-row-summary{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:700px){
+  .checklist-gallery .checklist-row{padding:14px;gap:10px 12px}
+  .checklist-row-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .checklist-row-end{justify-content:space-between}
+}
