@@ -1126,7 +1126,7 @@ export default function App() {
                 <p>{draft.approverComments?.trim() || 'No comments provided by the approver.'}</p>
               </section>}
               <fieldset className="project-mode" disabled={resolvingSavedProject}>
-                <legend>Project *</legend>
+                <legend>Project Type *</legend>
                 <div className="project-mode-options">
                   <div className="project-mode-choice">
                     <label><input type="radio" name="projectMode" checked={projectMode === 'existing'} onChange={() => switchProjectMode('existing')} aria-describedby="existing-project-help"/> Existing Project</label>
