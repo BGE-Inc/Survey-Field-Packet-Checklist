@@ -29,7 +29,7 @@ function formatPhaseDate(value: string) {
 }
 
 type ValidationIssue = { key: string; message: string; phaseId?: number };
-function validateChecklist(draft: Packet, regions: { code: string }[], differentApprover: boolean, projectMode: 'existing' | 'new'): ValidationIssue[] {
+function validateChecklist(draft: Packet, regions: { code: string }[], differentApprover: boolean, projectMode: 'existing' | 'new', locations: { code: string }[]): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const add = (key: string, message: string, phaseId?: number) => issues.push({ key, message, phaseId });
   if (projectMode === 'existing') {
@@ -40,6 +40,7 @@ function validateChecklist(draft: Packet, regions: { code: string }[], different
     if (!draft.jobNumbers.trim() || draft.jobNumbers.length > 50) add('project-number', 'Enter a project number (up to 50 characters).');
   }
   if (!regions.some(region => region.code === draft.region)) add('region', 'Select a valid region.');
+  if (draft.region === 'SE' && !locations.some(location => location.code === draft.location)) add('location', 'Select a valid Southeast location.');
   if (!draft.projectManager) add('manager', 'Select a project manager.');
   if (differentApprover && !draft.secondaryApprover) add('approver', 'Select an approver.');
   if (!draft.techs?.length) add('techs', 'Select at least one tech.');
@@ -543,6 +544,9 @@ export default function App() {
   const [taskOptionsError, setTaskOptionsError] = useState('');
   const [regionOptions, setRegionOptions] = useState<{ code: string; name: string }[]>([]);
   const [regionOptionsError, setRegionOptionsError] = useState('');
+  const [locationOptions, setLocationOptions] = useState<{ code: string; name: string }[]>([]);
+  const [locationOptionsError, setLocationOptionsError] = useState('');
+  const [locationsLoading, setLocationsLoading] = useState(false);
   const [taskOptionsReload, setTaskOptionsReload] = useState(0);
 
   const [search, setSearch] = useState('');
@@ -572,7 +576,7 @@ export default function App() {
     differentApprover !== Boolean(draft.secondaryApprover) ||
     Object.values(stagedAttachments).some(files => files.length) ||
     Object.values(queuedFileDeletes).some(files => files.length)));
-  const validationIssues = draft && validationAttempted ? validateChecklist(draft, regionOptions, differentApprover, projectMode) : [];
+  const validationIssues = draft && validationAttempted ? validateChecklist(draft, regionOptions, differentApprover, projectMode, locationOptions) : [];
   const fieldIssue = (key: string) => validationIssues.find(issue => issue.key === key)?.message;
   const fieldValidation = (key: string) => ({ 'data-validation-key': key, 'data-invalid': Boolean(fieldIssue(key)), 'aria-invalid': Boolean(fieldIssue(key)) || undefined, 'data-validation-message': fieldIssue(key) });
   useEffect(() => {
@@ -794,6 +798,33 @@ export default function App() {
     void loadRegions();
     return () => controller.abort();
   }, [Boolean(draft || selected), account?.homeAccountId]);
+  const needsLocations = (draft ? draft.region : selected?.region) === 'SE';
+  useEffect(() => {
+    setLocationOptions([]);
+    setLocationOptionsError('');
+    setLocationsLoading(false);
+    if (!needsLocations || !account) return;
+    const controller = new AbortController();
+    setLocationsLoading(true);
+    void (async () => {
+      try {
+        const token = await accessToken();
+        const response = await fetch('/api/locations', {
+          headers: { Authorization: 'Bearer ' + token }, signal: controller.signal
+        });
+        if (!response.ok) throw new Error('Unable to load Southeast locations (HTTP ' + response.status + ').');
+        const results = await response.json() as { code: string; name: string }[];
+        if (controller.signal.aborted) return;
+        setLocationOptions(results);
+        if (!results.length) setLocationOptionsError('No Southeast locations were found in ukg.Locations.');
+      } catch (e) {
+        if (!controller.signal.aborted) setLocationOptionsError(e instanceof Error ? e.message : 'Unable to load locations.');
+      } finally {
+        if (!controller.signal.aborted) setLocationsLoading(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [needsLocations, account?.homeAccountId]);
   const addSurveyTask = (phaseId: number) => {
     const task: SurveyTask = { id: crypto.randomUUID(), type: '', subType: '', notes: '' };
     setDraft(current => current ? {
@@ -904,7 +935,7 @@ export default function App() {
   const save = async (submitForApproval = true) => {
     if (!draft || saving || saveLock.current || resolvingSavedProject) return;
     setValidationAttempted(true);
-    const issues = validateChecklist(draft, regionOptions, differentApprover, projectMode);
+    const issues = validateChecklist(draft, regionOptions, differentApprover, projectMode, locationOptions);
     if (issues.length) {
       const first = issues[0];
       setError(first.message);
@@ -929,6 +960,7 @@ export default function App() {
     const payloadJson = JSON.stringify({
       removedPhaseIds,
       jobNames: draft.jobNames, jobNumbers: draft.jobNumbers, region: draft.region,
+      location: draft.region === 'SE' ? draft.location ?? null : null,
       siteAccess: draft.siteAccess, comments: draft.comments,
       projectManager: draft.projectManager ?? null,
       techs: draft.techs ?? [],
@@ -1152,6 +1184,7 @@ export default function App() {
                         <label className="field" {...fieldValidation('project-number')}>Project Number *<input value={draft.jobNumbers}
                           onChange={e => changeNewProject({ jobNumbers: e.target.value })} placeholder="Enter project number"/></label>
                       </>}
+                <div className={'region-location-row' + (draft.region === 'SE' ? ' has-location' : '')}>
                 <div className="field region-field" {...fieldValidation('region')}>
                   <label htmlFor="field-packet-region">Region *</label>
                   <div className="region-select-control">
@@ -1164,7 +1197,7 @@ export default function App() {
                         </span>}
                     <select id="field-packet-region" value={draft.region ?? ''}
                       disabled={!regionOptions.length}
-                      onChange={e => updateDraft({ region: e.target.value })}>
+                      onChange={e => updateDraft({ region: e.target.value, location: e.target.value === 'SE' && draft.region === 'SE' ? draft.location : null })}>
                       <option value="">Select region</option>
                       {regionOptions.map(option => <option key={option.code} value={option.code}>
                         {option.code} — {option.name}
@@ -1173,6 +1206,22 @@ export default function App() {
                     <span className="region-select-arrow" aria-hidden="true">▾</span>
                   </div>
                   {regionOptionsError && <span className="region-field-error" role="alert">{regionOptionsError}</span>}
+                </div>
+                {draft.region === 'SE' && <div className="field region-field location-field" {...fieldValidation('location')}>
+                  <label htmlFor="field-packet-location">Location *</label>
+                  <div className="region-select-control">
+                    {draft.location && locationOptions.some(option => option.code === draft.location)
+                      ? <span className="picker-chip region-selected-chip">{locationOptions.find(option => option.code === draft.location)?.name}</span>
+                      : <span className="region-select-placeholder">{locationOptionsError ? 'Location unavailable' : locationsLoading ? 'Loading locations…' : 'Select location'}</span>}
+                    <select id="field-packet-location" value={draft.location ?? ''} disabled={!locationOptions.length}
+                      onChange={e => updateDraft({ location: e.target.value || null })}>
+                      <option value="">Select location</option>
+                      {locationOptions.map(option => <option key={option.code} value={option.code}>{option.name}</option>)}
+                    </select>
+                    <span className="region-select-arrow" aria-hidden="true">▾</span>
+                  </div>
+                  {locationOptionsError && <span className="region-field-error" role="alert">{locationOptionsError}</span>}
+                </div>}
                 </div>
               </div>
               <div {...fieldValidation("manager")}><PeoplePicker label="Project Manager *" value={draft.projectManager ? [draft.projectManager] : []} onChange={people => updateDraft({ projectManager: people[0] ?? null })} token={accessToken} /></div>
@@ -1375,8 +1424,11 @@ export default function App() {
               <div className="general-info-scroll" role="region" aria-label="Saved general information" tabIndex={0}>
                 <ReadOnlyField label="Job Name" value={selected.jobNames}/>
                 <ReadOnlyField label="Project Number" value={selected.jobNumbers}/>
-                <ReadOnlyField label="Region" value={selected.region && (regionOptions.find(option => option.code === selected.region)
-                  ? selected.region + ' — ' + regionOptions.find(option => option.code === selected.region)?.name : selected.region)} chips/>
+                <div className={'region-location-row' + (selected.region === 'SE' ? ' has-location' : '')}>
+                  <ReadOnlyField label="Region" value={selected.region && (regionOptions.find(option => option.code === selected.region)
+                    ? selected.region + ' — ' + regionOptions.find(option => option.code === selected.region)?.name : selected.region)} chips/>
+                  {selected.region === 'SE' && <ReadOnlyField label="Location" value={locationOptions.find(option => option.code === selected.location)?.name ?? selected.location} chips/>}
+                </div>
                 <ReadOnlyField label="Project Manager" value={selected.projectManager?.displayName} chips/>
                 <ReadOnlyField label="Approver" value={selected.secondaryApprover?.displayName || selected.projectManager?.displayName} chips/>
                 <ReadOnlyField label="Techs" value={selected.techs?.map(person => person.displayName)} chips/>
