@@ -382,6 +382,16 @@ function StagedAttachmentLink({ file }: { file: File }) {
   </a>;
 }
 
+function AttachmentLoading() {
+  return <div className="attachment-loading" role="status" aria-live="polite">
+    <span className="attachment-loading-spinner" aria-hidden="true"/>
+    <span className="attachment-loading-copy">
+      <strong>Loading attachments…</strong>
+      <span>Retrieving saved phase attachments.</span>
+    </span>
+  </div>;
+}
+
 function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnstage,
   pendingDeletes, onToggleDelete, saving, token, revision, onCount }: {
   packetId: number;
@@ -398,7 +408,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
   onCount: (phaseId: number, count: number | undefined) => void;
 }) {
   const [files, setFiles] = useState<PhaseFile[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(canLoad);
   const [error, setError] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
   const [filesReady, setFilesReady] = useState(false);
@@ -408,7 +418,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
 
   useEffect(() => {
     setFilesReady(false);
-    if (!canLoad) { setFiles([]); return; }
+    if (!canLoad) { setFiles([]); setLoading(false); return; }
     const controller = new AbortController();
     const load = async () => {
       setLoading(true);
@@ -453,7 +463,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
 
   return <div className="phase-attachments">
     <strong>Attachments</strong>
-    {loading && <p className="muted">Loading saved attachments…</p>}
+    {loading && <AttachmentLoading/>}
     {files.map(file => {
       const removed = pendingDeletes.includes(file.id);
       return <div key={file.id} className={'phase-attachment-file' + (removed ? ' phase-attachment-removed' : '')}>
@@ -473,7 +483,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
         aria-label={'Remove pending upload ' + item.file.name}
         onClick={() => onUnstage(phaseId, item.id)}>Remove</button>
     </div>)}
-    {!loading && !files.length && !staged.length &&
+    {!loading && (!canLoad || filesReady) && !files.length && !staged.length &&
       <p className="muted">No files attached yet.</p>}
     <label className={'phase-upload-control' + (saving ? ' phase-upload-disabled' : '')}>
       <input ref={fileInput} type="file" multiple disabled={saving}
@@ -516,7 +526,7 @@ function ReadOnlyPhaseAttachments({ packetId, phaseId, token, onCount }: {
   }, [packetId, phaseId]);
   return <div className="phase-attachments readonly-phase-attachments">
     <strong>Attachments</strong>
-    {state === 'loading' ? <span className="muted">Loading attachments…</span> :
+    {state === 'loading' ? <AttachmentLoading/> :
       state === 'error' ? <span role="alert" className="muted">Could not load attachments.</span> :
       files.length ? files.map(file =>
         <div key={file.id} className="phase-attachment-file">
