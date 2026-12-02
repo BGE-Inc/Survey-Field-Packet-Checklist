@@ -2093,6 +2093,14 @@ function SurveyApp() {
     setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest');
     setMyChecklistsOnly(false); setRegionFilter(''); setLocationFilter(''); setGalleryPage(1);
   };
+  // Use the server's authorized counts across all pages and both open and
+  // completed statuses. A filtered result or failed request is not a first-use state.
+  const hasNarrowingFilters = Boolean(search.trim() || createdBy || projectNumber || status || regionFilter || locationFilter);
+  const noChecklistsYet = Boolean(currentGallery && !hasNarrowingFilters &&
+    currentGallery.openTotal === 0 && currentGallery.completeTotal === 0);
+  const onlyCompletedChecklists = Boolean(currentGallery && !hasNarrowingFilters &&
+    currentGallery.openTotal === 0 && currentGallery.completeTotal > 0);
+  const createChecklist = () => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] });
   const statusIcons: Record<string, AdminIconName> = {all:'clipboard', pending:'clock', changes:'edit', approved:'check', complete:'check'};
   const draftCounts = draft ? packetTaskCounts(draft) : {types:0,subtypes:0};
   const draftAttachmentCount = draft && draft.phases.every(phase => attachmentCounts[phase.phaseId] !== undefined)
@@ -2329,7 +2337,7 @@ function SurveyApp() {
             </footer>
           </div>
         </> : !selected ? <>
-          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{galleryPending ? 'Loading checklists…' : currentGalleryError ? 'Unable to refresh checklists' : matchingTotal + ' of ' + galleryTotal + (status === 'complete' ? ' completed checklists' : ' open checklists')}</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}><AdminIcon name="plus" size={18}/> New Checklist</button><button className="home-secondary-button" onClick={refresh} disabled={galleryPending} title="Refresh checklists"><AdminIcon name="refresh" size={17}/> Refresh</button></div></div>
+          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{galleryPending ? 'Loading checklists…' : currentGalleryError ? 'Unable to refresh checklists' : matchingTotal + ' of ' + galleryTotal + (status === 'complete' ? ' completed checklists' : ' open checklists')}</p></div><div className="toolbar"><button onClick={createChecklist}><AdminIcon name="plus" size={18}/> New Checklist</button><button className="home-secondary-button" onClick={refresh} disabled={galleryPending} title="Refresh checklists"><AdminIcon name="refresh" size={17}/> Refresh</button></div></div>
           <div className="home-status-filters" role="group" aria-label="Filter checklists by status">
             {statusFilters.map(option => <button type="button" key={option.key}
               className={'home-status-filter home-status-' + option.tone + (status === option.key ? ' is-active' : '')}
@@ -2372,6 +2380,22 @@ function SurveyApp() {
           {currentGalleryError && <p className="gallery-error" role="alert">{currentGalleryError}</p>}
           <div ref={galleryScrollRef} className="list home-gallery checklist-gallery" role="region" aria-label="Field packet checklists" aria-busy={galleryPending} tabIndex={0}>
             {galleryPending ? <GallerySkeleton/> : currentGalleryError ? <p className="checklist-empty">Select Refresh to try again.</p> : filtered.length === 0 ?
+            noChecklistsYet ? <div className="ui-empty-state ui-gallery-welcome">
+              <span aria-hidden="true"><AdminIcon name="clipboard" size={34}/></span>
+              <h2>{myChecklistsOnly ? 'No personal checklists yet' : 'No checklists yet'}</h2>
+              <p>Get started by creating a field packet checklist. Add your project information, survey phases and attachments, then submit it for approval.</p>
+              <button type="button" className="ui-empty-create" onClick={createChecklist}><AdminIcon name="plus" size={18}/> Create a checklist</button>
+              <small>Checklists you submit or have access to will appear here.</small>
+              {myChecklistsOnly && isAdmin && <button type="button" className="ui-text-button" onClick={() => { setMyChecklistsOnly(false); setGalleryPage(1); }}>View all accessible checklists</button>}
+            </div> : onlyCompletedChecklists ? <div className="ui-empty-state ui-gallery-welcome">
+              <span aria-hidden="true"><AdminIcon name="check" size={34}/></span>
+              <h2>You're all caught up</h2>
+              <p>There are no open checklists in this view. Create a new checklist when you're ready, or review your completed requests.</p>
+              <div className="ui-empty-actions">
+                <button type="button" className="ui-empty-create" onClick={createChecklist}><AdminIcon name="plus" size={18}/> New Checklist</button>
+                <button type="button" className="ui-secondary" onClick={() => { setStatus('complete'); setGalleryPage(1); }}>View completed checklists</button>
+              </div>
+            </div> :
             <div className="ui-empty-state"><span><AdminIcon name="clipboard" size={30}/></span><strong>{status === 'complete' ? 'No completed checklists' : !status ? 'No open checklists' : 'No matching checklists'}</strong><p>Try adjusting your search or filters. Completed requests are available under Complete.</p><button type="button" className="ui-secondary" onClick={clearGalleryFilters}>Reset filters</button></div> :
             filtered.map(p => {
               const canEdit = p.canEdit === true;
