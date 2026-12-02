@@ -316,7 +316,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         await connection.OpenAsync(ct);
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = """
-            SELECT p.PhaseID, p.Phase, p.DueDate, p.Tasks, p.PhaseOther
+            SELECT p.PhaseID, p.Phase, p.DueDate, p.Tasks, p.PhaseOther, p.[Task]
             FROM dbo.Survey_FieldPacketPhases AS p
             WHERE p.ParentID = @ParentID
             ORDER BY p.PhaseID
@@ -335,7 +335,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             phases.Add(new SurveyPhase(
                 reader.GetInt32(0), DbString(reader, 1) ?? "",
                 reader.IsDBNull(2) ? "" : reader.GetDateTime(2).ToString("yyyy-MM-dd"),
-                tasks, DbString(reader, 4)));
+                tasks, DbString(reader, 4), DbString(reader, 5)));
         }
         return new { items = phases, count = phases.Count, readOnly = true };
     }
@@ -425,6 +425,45 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         while (await reader.ReadAsync(ct))
             phases.Add(reader.GetString(0));
         return phases;
+    }
+
+    // The Vantagepoint task catalog is separate from the survey task JSON.
+    private const string ProjectTaskQuery = """
+        SELECT DISTINCT LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Phase]))) AS PhaseCode,
+            CONCAT(LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Task]))),
+                CASE WHEN NULLIF(LTRIM(RTRIM([ProjectName])), '') IS NULL
+                     THEN N''
+                     ELSE CONCAT(N' - ', LTRIM(RTRIM([ProjectName])))
+                END) AS TaskLabel
+        FROM [dbo].[TaskSummary]
+        WHERE [Project] = @Project
+          AND NULLIF(LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Phase]))), '') IS NOT NULL
+          AND NULLIF(LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Task]))), '') IS NOT NULL
+        ORDER BY PhaseCode, TaskLabel
+        """;
+
+    private sealed record ProjectTaskOption(string PhaseCode, string Task);
+
+    private static async Task<List<ProjectTaskOption>> LoadProjectTasks(
+        SqlConnection connection, SqlTransaction? transaction, string project, CancellationToken ct)
+    {
+        await using var command = new SqlCommand(ProjectTaskQuery, connection, transaction);
+        command.Parameters.Add("@Project", SqlDbType.NVarChar, 50).Value = project;
+        var tasks = new List<ProjectTaskOption>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            tasks.Add(new ProjectTaskOption(reader.GetString(0), reader.GetString(1)));
+        return tasks;
+    }
+
+    public async Task<object> ReadProjectTasks(string? project, CancellationToken ct)
+    {
+        var number = project?.Trim();
+        if (string.IsNullOrWhiteSpace(number) || number.Length > 50)
+            throw new ArgumentException("A valid project number is required.");
+        await using var connection = Connection();
+        await connection.OpenAsync(ct);
+        return await LoadProjectTasks(connection, null, number, ct);
     }
 
     public async Task<object> ReadLocations(CancellationToken ct)
@@ -552,6 +591,9 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         if (input.Phases.Any(phase => (phase.PhaseOther?.Length ?? 0) > 255 ||
             (string.Equals(phase.Phase.Trim(), "Other", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(phase.PhaseOther))))
             throw new ArgumentException("Enter a custom phase name (up to 255 characters) when Other is selected.");
+        if (input.Phases.Any(phase => (phase.Task?.Length ?? 0) > 255 ||
+            (string.Equals(phase.Phase.Trim(), "Other", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(phase.Task))))
+            throw new ArgumentException("Select a valid project task (up to 255 characters). Other phases cannot have a project task.");
         if (input.Phases.Select(phase => phase.PhaseId).Distinct().Count() != input.Phases.Count)
             throw new ArgumentException("Phase numbers must be unique.");
         if (input.Phases.Any(phase => (phase.Tasks?.Count ?? 0) > 100 ||
@@ -579,6 +621,18 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 locationCommand.Parameters.Add("@Location", SqlDbType.NVarChar, 50).Value = location;
                 if (await locationCommand.ExecuteScalarAsync(ct) is null)
                     throw new ArgumentException("Select a valid Southeast location.");
+            }
+            var selectedTasks = input.Phases.Where(phase => !string.IsNullOrWhiteSpace(phase.Task)).ToArray();
+            if (selectedTasks.Length > 0)
+            {
+                var catalog = await LoadProjectTasks(connection, transaction, input.JobNumbers.Trim(), ct);
+                foreach (var phase in selectedTasks)
+                {
+                    var phaseCode = phase.Phase.Trim().Split(' ', 2)[0];
+                    if (!catalog.Any(option => option.PhaseCode == phaseCode &&
+                        option.Task == phase.Task!.Trim()))
+                        throw new ArgumentException("Select a task belonging to the selected project and phase.");
+                }
             }
             var manager = await ResolveWritePerson(connection, transaction, input.ProjectManager, ct);
             var approver = input.SecondaryApprover is null ? null :
@@ -671,18 +725,19 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 var exists = oldPhases.TryGetValue(phase.PhaseId, out var phaseRowId);
                 cmd.CommandText = exists ? """
                     UPDATE dbo.Survey_FieldPacketPhases
-                    SET Phase = @Phase, PhaseOther = @PhaseOther, DueDate = @DueDate, Tasks = @Tasks,
+                    SET Phase = @Phase, PhaseOther = @PhaseOther, [Task] = @Task, DueDate = @DueDate, Tasks = @Tasks,
                         ModifiedByNumber = @Actor, ModifiedAtUtc = SYSUTCDATETIME()
                     WHERE ID = @RowID AND ParentID = @ParentID
                     """ : """
                     INSERT dbo.Survey_FieldPacketPhases
-                        (ParentID, PhaseID, Phase, PhaseOther, DueDate, Tasks, CreatedByNumber, ModifiedByNumber)
-                    VALUES (@ParentID, @PhaseID, @Phase, @PhaseOther, @DueDate, @Tasks, @Actor, @Actor)
+                        (ParentID, PhaseID, Phase, PhaseOther, [Task], DueDate, Tasks, CreatedByNumber, ModifiedByNumber)
+                    VALUES (@ParentID, @PhaseID, @Phase, @PhaseOther, @Task, @DueDate, @Tasks, @Actor, @Actor)
                     """;
                 cmd.Parameters.Add("@ParentID", SqlDbType.Int).Value = savedId;
                 cmd.Parameters.Add("@Phase", SqlDbType.NVarChar, 255).Value = phase.Phase.Trim();
                 cmd.Parameters.Add("@PhaseOther", SqlDbType.NVarChar, 255).Value =
                     string.Equals(phase.Phase.Trim(), "Other", StringComparison.OrdinalIgnoreCase) ? Db(phase.PhaseOther) : DBNull.Value;
+                cmd.Parameters.Add("@Task", SqlDbType.NVarChar, 255).Value = Db(phase.Task);
                 cmd.Parameters.Add("@Tasks", SqlDbType.NVarChar, -1).Value = tasks;
                 cmd.Parameters.Add("@Actor", SqlDbType.NVarChar, 50).Value = actor;
                 object dueDate = DBNull.Value;
@@ -748,7 +803,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
 
 sealed record SurveyPerson(int Id, string Number, string DisplayName, string Email);
 sealed record SurveyTask(string Id, string Type, string SubType, string Notes);
-sealed record SurveyPhase(int PhaseId, string Phase, string DueDate, SurveyTask[] Tasks, string? PhaseOther = null);
+sealed record SurveyPhase(int PhaseId, string Phase, string DueDate, SurveyTask[] Tasks, string? PhaseOther = null, string? Task = null);
 sealed record SurveyPacket(int Id, string JobNames, string JobNumbers, string Status,
     string CreatedBy, string SiteAccess, string Comments,
     SurveyPerson? ProjectManager, SurveyPerson[] Techs, SurveyPerson? SecondaryApprover,
