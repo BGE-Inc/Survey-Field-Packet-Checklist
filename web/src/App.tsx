@@ -1277,40 +1277,21 @@ export default function App() {
                       </>}
                 <div className={'region-location-row' + (draft.region === 'SE' ? ' has-location' : '')}>
                 <div className="field region-field" {...fieldValidation('region')}>
-                  <label htmlFor="field-packet-region">Region *</label>
-                  <div className="region-select-control">
-                    {draft.region && regionOptions.some(option => option.code === draft.region)
-                      ? <span className="picker-chip region-selected-chip">
-                          {regionOptions.find(option => option.code === draft.region)?.code} — {regionOptions.find(option => option.code === draft.region)?.name}
-                        </span>
-                      : <span className="region-select-placeholder">
-                          {regionOptionsError ? 'Region unavailable' : regionOptions.length ? 'Select region' : 'Loading regions…'}
-                        </span>}
-                    <select id="field-packet-region" value={draft.region ?? ''}
-                      disabled={!regionOptions.length}
-                      onChange={e => updateDraft({ region: e.target.value, location: e.target.value === 'SE' && draft.region === 'SE' ? draft.location : null })}>
-                      <option value="">Select region</option>
-                      {regionOptions.map(option => <option key={option.code} value={option.code}>
-                        {option.code} — {option.name}
-                      </option>)}
-                    </select>
-                    <span className="region-select-arrow" aria-hidden="true">▾</span>
-                  </div>
+                  <CatalogCombo label="Region *" value={draft.region ?? ''}
+                    options={regionOptions.map(option => ({ value: option.code, label: option.code + ' — ' + option.name }))}
+                    placeholder={regionOptionsError ? 'Region unavailable' : regionOptions.length ? 'Select region' : 'Loading regions…'}
+                    disabled={!regionOptions.length && !draft.region}
+                    error={regionOptionsError} searchPlaceholder="Search another region"
+                    onChange={region => updateDraft({ region, location: region === 'SE' && draft.region === 'SE' ? draft.location : null })}/>
                   {regionOptionsError && <span className="region-field-error" role="alert">{regionOptionsError}</span>}
                 </div>
                 {draft.region === 'SE' && <div className="field region-field location-field" {...fieldValidation('location')}>
-                  <label htmlFor="field-packet-location">Location *</label>
-                  <div className="region-select-control">
-                    {draft.location && locationOptions.some(option => option.code === draft.location)
-                      ? <span className="picker-chip region-selected-chip">{locationOptions.find(option => option.code === draft.location)?.name}</span>
-                      : <span className="region-select-placeholder">{locationOptionsError ? 'Location unavailable' : locationsLoading ? 'Loading locations…' : 'Select location'}</span>}
-                    <select id="field-packet-location" value={draft.location ?? ''} disabled={!locationOptions.length}
-                      onChange={e => updateDraft({ location: e.target.value || null })}>
-                      <option value="">Select location</option>
-                      {locationOptions.map(option => <option key={option.code} value={option.code}>{option.name}</option>)}
-                    </select>
-                    <span className="region-select-arrow" aria-hidden="true">▾</span>
-                  </div>
+                  <CatalogCombo label="Location *" value={draft.location ?? ''}
+                    options={locationOptions.map(option => ({ value: option.code, label: option.name }))}
+                    placeholder={locationOptionsError ? 'Location unavailable' : locationsLoading ? 'Loading locations…' : 'Select location'}
+                    disabled={!locationOptions.length && !draft.location}
+                    loading={locationsLoading} error={locationOptionsError} searchPlaceholder="Search another location"
+                    onChange={location => updateDraft({ location: location || null })}/>
                   {locationOptionsError && <span className="region-field-error" role="alert">{locationOptionsError}</span>}
                 </div>}
                 </div>
@@ -1390,43 +1371,19 @@ export default function App() {
                   hidden={collapsedPhaseIds.includes(p.phaseId)}>
                   <div className={'phase-top' + (projectMode === 'existing' && p.phase && p.phase !== OTHER_PHASE ? ' has-project-task' : '')}>
                     <div className="field" {...fieldValidation("phase-" + p.phaseId)}>
-                      <label htmlFor={'phase-select-' + p.phaseId}>Phase *</label>
-                      <div className="phase-select-with-clear">
-                      <select id={'phase-select-' + p.phaseId} value={phaseWaitingForProject || resolvingSavedProject ? '' : p.phase}
-                        className={!p.phase || phaseWaitingForProject || resolvingSavedProject ? 'phase-select-placeholder' : undefined}
-                        disabled={phaseSelectionDisabled}
-                        onChange={e => updatePhase(p.phaseId, { phase: e.target.value, task: null, phaseOther: e.target.value === OTHER_PHASE ? p.phaseOther ?? '' : null })}>
-                        <option value="" disabled hidden>{phasePlaceholder}</option>
-                        {p.phase && !availablePhases.includes(p.phase) && <option value={p.phase} disabled>{p.phase} (previous selection)</option>}
-                        {availablePhases.map(option => <option key={option} value={option}>{option}</option>)}
-                      </select>
-                      {p.phase && !phaseWaitingForProject && !resolvingSavedProject && <button type="button" className="phase-selection-clear"
-                        title="Clear phase selection" aria-label="Clear phase selection"
-                        onClick={() => {
-                          updatePhase(p.phaseId, { phase: '', task: null, phaseOther: null });
-                          document.getElementById('phase-select-' + p.phaseId)?.focus();
-                        }}>×</button>}
-                      </div>
+                      <CatalogCombo label="Phase *" value={phaseWaitingForProject || resolvingSavedProject ? '' : p.phase}
+                        options={availablePhases} placeholder={phasePlaceholder}
+                        disabled={phaseSelectionDisabled} searchPlaceholder="Search another phase"
+                        onChange={phase => updatePhase(p.phaseId, { phase, task: null, phaseOther: phase === OTHER_PHASE ? p.phaseOther ?? '' : null })}/>
                       {projectMode === 'existing' && projectPhaseError && <span className="region-field-error" role="alert">{projectPhaseError}</span>}
                     </div>
                     {projectMode === 'existing' && p.phase && p.phase !== OTHER_PHASE && <div className="field project-task-field" {...fieldValidation('project-task-' + p.phaseId)}>
-                      <label htmlFor={'project-task-select-' + p.phaseId}>Task</label>
-                      <div className="phase-select-with-clear">
-                      <select id={'project-task-select-' + p.phaseId} value={p.task ?? ''}
-                        className={!p.task ? 'phase-select-placeholder' : undefined}
+                      <CatalogCombo label="Task" value={p.task ?? ''}
+                        options={projectTasksForPhase(p.phase, availableProjectTasks)}
+                        placeholder={projectTasksLoading ? 'Loading tasks…' : projectTaskError ? 'Tasks unavailable' : projectTasksForPhase(p.phase, availableProjectTasks).length ? 'Select task (optional)' : 'No tasks available'}
                         disabled={!projectTasksForPhase(p.phase, availableProjectTasks).length && !p.task}
-                        onChange={e => updatePhase(p.phaseId, { task: e.target.value || null })}>
-                        <option value="" disabled hidden>{projectTasksLoading ? 'Loading tasks…' : projectTaskError ? 'Tasks unavailable' : projectTasksForPhase(p.phase, availableProjectTasks).length ? 'Select task (optional)' : 'No tasks available'}</option>
-                        {p.task && !projectTasksForPhase(p.phase, availableProjectTasks).includes(p.task) && <option value={p.task} disabled>{p.task} (previous selection)</option>}
-                        {projectTasksForPhase(p.phase, availableProjectTasks).map(option => <option key={option} value={option}>{option}</option>)}
-                      </select>
-                      {p.task && <button type="button" className="phase-selection-clear"
-                        title="Clear task selection" aria-label="Clear task selection"
-                        onClick={() => {
-                          updatePhase(p.phaseId, { task: null });
-                          document.getElementById('project-task-select-' + p.phaseId)?.focus();
-                        }}>×</button>}
-                      </div>
+                        loading={projectTasksLoading} error={projectTaskError} searchPlaceholder="Search another task"
+                        onChange={task => updatePhase(p.phaseId, { task: task || null })}/>
                       {projectTaskError && <span className="region-field-error" role="alert">{projectTaskError}</span>}
                     </div>}
                     <label className="field">Due date
@@ -1501,10 +1458,10 @@ export default function App() {
           <section className="panel home-filter-panel">
             <div className="filters">
               <label className="field">Search<input value={search} onChange={e => setSearch(e.target.value)} placeholder="Job name or project number" /></label>
-              <label className="field">Created By<select value={createdBy} onChange={e => setCreatedBy(e.target.value)}><option value="">All requesters</option>{creators.map(v => <option key={v}>{v}</option>)}</select></label>
-              <label className="field">Project Number<select value={projectNumber} onChange={e => setProjectNumber(e.target.value)}><option value="">All projects</option>{projects.map(v => <option key={v}>{v}</option>)}</select></label>
-              <label className="field">Status<select value={status} onChange={e => setStatus(e.target.value)}><option value="">All statuses</option>{statuses.map(v => <option key={v}>{v}</option>)}</select></label>
-              <label className="field">Sort<select value={sortOrder} onChange={e => setSortOrder(e.target.value)}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
+              <CatalogCombo label="Created By" value={createdBy} options={creators} placeholder="All requesters" onChange={setCreatedBy}/>
+              <CatalogCombo label="Project Number" value={projectNumber} options={projects} placeholder="All projects" onChange={setProjectNumber}/>
+              <CatalogCombo label="Status" value={status} options={statuses} placeholder="All statuses" onChange={setStatus}/>
+              <CatalogCombo label="Sort" value={sortOrder} options={[{ value: "newest", label: "Newest first" }, { value: "oldest", label: "Oldest first" }]} clearable={false} onChange={value => setSortOrder(value === "oldest" ? "oldest" : "newest")}/>
             </div>
             <div className="toolbar"><button onClick={() => { setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest'); }}>Clear Filters</button></div>
           </section>
