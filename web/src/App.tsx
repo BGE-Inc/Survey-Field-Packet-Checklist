@@ -1607,7 +1607,7 @@ export default function App() {
   }), [matchingChecklists, status, sortOrder]);
 
   return <>
-    <header className="app-header"><div className="brand"><span className="brand-mark">▦</span><span>Survey Field Packet Checklist</span></div><span>{account?.username ?? 'Microsoft sign-in required'}</span></header>
+    <header className="app-header"><div className="brand"><img className="brand-mark" src="/bge-logo.svg" alt="BGE" width={36} height={36}/><span>Survey Field Packet Checklist</span></div><span>{account?.username ?? 'Microsoft sign-in required'}</span></header>
     <main className={account && draft ? 'page page-editor' : account && selected ? 'page page-editor page-readonly' : account ? 'page page-home' : 'page'}>
       {!account ? <section className="panel"><h1>Survey Field Packet Checklist</h1><p>Sign in to view survey checklists from Azure SQL.</p><button onClick={() => void instance.loginRedirect({ scopes })}>Sign in with Microsoft</button></section> : <>
         {error && <p role="alert" style={{ color: '#b42318' }}>{error}</p>}
