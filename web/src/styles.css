@@ -1006,3 +1006,42 @@ dialog.save-operation-dialog::backdrop{background:rgba(36,32,42,.36)}
 .save-operation-progress{margin:0;font-size:14px;line-height:1.5;color:#46364b}
 .save-operation-hint{margin:4px 0 0;font-size:12px;line-height:1.4;color:#605e5c}
 body:has(dialog.save-operation-dialog[open]){overflow:hidden}
+
+/* Survey work is grouped visually by type; the database still stores flat rows. */
+.survey-checklist{min-width:0}
+.survey-type-card{min-width:0;background:#f9f8fa;border:1px solid #ded9e3;border-radius:7px}
+.survey-type-heading{display:flex;align-items:center;gap:8px;padding:6px 10px;background:#f0edf3;border-radius:6px}
+button.survey-type-toggle:not(.item){
+  flex:1;display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;
+  background:transparent;color:#323130;border:0;padding:5px 2px;min-width:0;
+  min-height:36px;font-weight:400;box-shadow:none;
+}
+button.survey-type-toggle:not(.item):hover{background:transparent;color:#742774}
+button.survey-type-toggle:not(.item):disabled{opacity:1;cursor:default}
+.survey-type-heading-copy{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.survey-type-heading-copy strong,.readonly-survey-type-heading strong{font-size:13px;color:#323130;font-weight:600}
+.survey-type-heading-copy > span,.readonly-survey-type-heading > span{font-size:12px;color:#605e5c;font-weight:400}
+button.survey-type-remove:not(.item){flex:none;width:30px;min-height:30px;padding:0;background:transparent;border:0;color:#605e5c;font-size:20px;font-weight:400}
+button.survey-type-remove:not(.item):hover{background:#e9e0ed;color:#742774}
+.survey-type-body{display:grid;gap:12px;padding:12px;min-width:0}
+.survey-type-body[hidden]{display:none}
+.survey-subtype-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.survey-subtype-heading strong{font-size:13px;font-weight:600}
+.survey-subtype-heading > span{font-size:12px;color:#605e5c}
+.survey-subtype-list{border:1px solid #e1dce5;border-radius:5px;background:#fff;min-width:0}
+.survey-subtype-option{padding:10px 12px;min-width:0;display:grid;gap:8px;overflow-wrap:anywhere}
+.survey-subtype-option + .survey-subtype-option{border-top:1px solid #eae7ec}
+.survey-subtype-option.is-selected{background:#f4eef6}
+.survey-subtype-option:first-child{border-radius:4px 4px 0 0}
+.survey-subtype-option:last-child{border-radius:0 0 4px 4px}
+.survey-subtype-check{display:flex;align-items:flex-start;gap:9px;font-size:13px;line-height:1.45;cursor:pointer}
+.page-editor .form .survey-subtype-check input[type="checkbox"]{width:17px;height:17px;min-width:17px;min-height:17px;margin:1px 0 0;padding:0;accent-color:#742774;flex:none}
+.survey-subtype-notes{margin-left:26px;min-width:0}
+.survey-subtype-notes > span,.survey-general-notes > span{font-size:12px;color:#605e5c}
+.page-editor .form .survey-subtype-notes input,.page-editor .form .survey-general-notes input{background:white;width:100%;min-width:0}
+.readonly-survey-type-heading{justify-content:space-between;padding:12px}
+.readonly-survey-subtypes{margin:0 10px 10px}
+.readonly-survey-subtypes .survey-subtype-check{cursor:default}
+.survey-readonly-check{color:#742774;font-weight:700}
+.readonly-survey-notes{padding-left:10px;border-left:2px solid #d8c6df}
+@media(max-width:700px){.survey-type-body{padding:9px}.survey-subtype-option{padding:9px}.survey-subtype-notes{margin-left:20px}}
