@@ -780,17 +780,96 @@ function ProjectCombo({ selected, query, options, loading, error, onQuery, onSel
     emptyMessage="No matching active projects"/>;
 }
 
+type SurveyAccess = { employeeNumber: string; role: string; isGlobalAdmin: boolean; adminRegions: string[] };
+type AdminAssignment = { id: number; employeeNumber: string; displayName: string; role: string; region: string | null; isActive: boolean };
+
+function AdminManagement({ token, regions, onBack, onChanged }: {
+  token: () => Promise<string>; regions: { code: string; name: string }[];
+  onBack: () => void; onChanged: () => void;
+}) {
+  const [rows, setRows] = useState<AdminAssignment[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+  const [editing, setEditing] = useState<AdminAssignment | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [person, setPerson] = useState<Person[]>([]);
+  const [role, setRole] = useState('RegionAdmin');
+  const [region, setRegion] = useState('');
+  const [active, setActive] = useState(true);
+  const request = async (path: string, init?: RequestInit) => {
+    const response = await fetch(path, { ...init, cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + await token(), 'Content-Type': 'application/json' } });
+    if (!response.ok) {
+      const problem = await response.json().catch(() => null);
+      throw new Error(problem?.error || problem?.detail || 'Request failed (HTTP ' + response.status + ').');
+    }
+    return response.json();
+  };
+  const load = async () => {
+    setLoading(true); setError('');
+    try { setRows(await request('/api/admins')); }
+    catch (e) { setRows([]); setError(e instanceof Error ? e.message : 'Could not load administrators.'); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { void load(); }, []);
+  const start = (row: AdminAssignment | null) => {
+    setEditing(row); setPerson([]); setRole(row?.role ?? 'RegionAdmin');
+    setRegion(row?.region ?? ''); setActive(row?.isActive ?? true); setFormOpen(true); setError('');
+  };
+  const save = async () => {
+    const employeeNumber = editing?.employeeNumber ?? person[0]?.number;
+    if (!employeeNumber || (role === 'RegionAdmin' && !region)) {
+      setError('Select an employee and, for Regional Admin, a region.'); return;
+    }
+    setBusy(true); setError('');
+    try {
+      await request('/api/admins' + (editing ? '/' + editing.id : ''), {
+        method: editing ? 'PUT' : 'POST',
+        body: JSON.stringify({ employeeNumber, role, region: role === 'GlobalAdmin' ? null : region, isActive: active })
+      });
+      setFormOpen(false); onChanged(); await load();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Unable to save assignment.'); }
+    finally { setBusy(false); }
+  };
+  const filtered = rows.filter(row => (row.displayName + ' ' + row.employeeNumber + ' ' + row.role + ' ' + (row.region ?? '')).toLowerCase().includes(search.toLowerCase()));
+  return <>
+    <div className="toolbar home-toolbar"><div><button className="home-secondary-button" onClick={onBack}>← Back to checklists</button><h1>Administrator Management</h1><p>Manage administrator roles and region assignments.</p></div>
+      <div className="toolbar"><button onClick={() => start(null)} disabled={busy || loading}>+ Add Admin</button><button className="home-secondary-button" onClick={() => void load()} disabled={busy || loading}>Refresh</button></div></div>
+    <section className="panel"><div className="toolbar"><strong>{rows.filter(row => row.isActive && row.role === 'GlobalAdmin').length} active Global Admin assignments</strong><span>{rows.filter(row => row.isActive && row.role === 'RegionAdmin').length} active Regional Admin assignments</span></div></section>
+    {error && <p className="gallery-error" role="alert">{error}</p>}
+    {formOpen && <section className="panel"><h2>{editing ? 'Edit administrator assignment' : 'Add administrator assignment'}</h2>
+      <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
+        {editing ? <p><strong>{editing.displayName}</strong> · {editing.employeeNumber}</p> : <PeoplePicker label="Employee" value={person} onChange={setPerson} token={token}/>}
+        <label className="field">Role<select value={role} onChange={event => setRole(event.target.value)}><option value="RegionAdmin">Regional Admin</option><option value="GlobalAdmin">Global Admin</option></select></label>
+        {role === 'RegionAdmin' && <label className="field">Region<select value={region} onChange={event => setRegion(event.target.value)}><option value="">Select region</option>{regions.map(r => <option key={r.code} value={r.code}>{r.code} — {r.name}</option>)}</select></label>}
+        <label><input type="checkbox" checked={active} onChange={event => setActive(event.target.checked)}/> Active assignment</label>
+        <p className="muted">Add a separate assignment for each region. Deactivate an assignment to revoke access.</p>
+      </fieldset>
+      <div className="toolbar"><button disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save assignment'}</button><button className="home-secondary-button" disabled={busy} onClick={() => setFormOpen(false)}>Cancel</button></div>
+    </section>}
+    <section className="panel"><label className="field">Search administrators<input value={search} onChange={event => setSearch(event.target.value)} placeholder="Employee, number or region"/></label>
+      {loading ? <p role="status">Loading administrators…</p> : <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}><thead><tr>{['Employee','Role','Region','Status','Action'].map(title => <th key={title} style={{ padding: '12px 8px' }}>{title}</th>)}</tr></thead><tbody>
+        {filtered.map(row => <tr key={row.id} style={{ borderTop: '1px solid #dce3ea' }}><td style={{ padding: '12px 8px' }}><strong>{row.displayName}</strong><div className="muted">{row.employeeNumber}</div></td><td>{row.role === 'GlobalAdmin' ? 'Global Admin' : 'Regional Admin'}</td><td>{row.region ?? 'All regions'}</td><td>{row.isActive ? 'Active' : 'Inactive'}</td><td><button className="home-secondary-button" disabled={busy} onClick={() => start(row)}>Edit</button></td></tr>)}
+      </tbody></table>{filtered.length === 0 && <p>No matching administrator assignments.</p>}</div>}
+    </section>
+  </>;
+}
+
 type ChecklistGalleryPage = {
   items: Packet[]; total: number; page: number; pageSize: number;
   openTotal: number; completeTotal: number;
   statuses: { key: string; label: string; count: number }[];
-  creators: string[]; projects: string[]; personalFilterAvailable: boolean;
+  creators: string[]; projects: string[]; personalFilterAvailable: boolean; access: SurveyAccess;
 };
 
 export default function App() {
   const { instance, accounts } = useMsal();
   const account = accounts[0];
   const [galleryPage, setGalleryPage] = useState(1);
+  const [adminScreen, setAdminScreen] = useState(false);
+  const [regionFilter, setRegionFilter] = useState('');
   const [pageSize, setPageSize] = useState(25);
   const [galleryRevision, setGalleryRevision] = useState(0);
   const [galleryResult, setGalleryResult] = useState<{ key: string; accountKey: string; data: ChecklistGalleryPage } | null>(null);
@@ -940,16 +1019,18 @@ export default function App() {
   };
 
   // Query parameters, not the current page's rows, determine all gallery filters.
-  const galleryVisible = Boolean(account && !draft && !selected);
+  const galleryVisible = Boolean(account && !draft && !selected && !adminScreen);
   const accountKey = account?.homeAccountId ?? '';
   const galleryQuery = new URLSearchParams({
     page: String(galleryPage), pageSize: String(pageSize), search,
-    createdBy, projectNumber, status, sort: sortOrder, myChecklists: String(myChecklistsOnly)
+    createdBy, projectNumber, status, sort: sortOrder, myChecklists: String(myChecklistsOnly), region: regionFilter
   }).toString();
   const galleryKey = accountKey + '|' + galleryQuery;
 
   useEffect(() => {
     setMyChecklistsOnly(false);
+    setAdminScreen(false);
+    setRegionFilter('');
     setGalleryPage(1);
     setGalleryResult(null);
     setGalleryError(null);
@@ -1021,7 +1102,7 @@ export default function App() {
       setSelected(fullPacket);
       setExpandedDetailPhaseIds(fullPacket.phases.length ? [fullPacket.phases[0].phaseId] : []);
       setDetailLoaded(true);
-      if (fullPacket.status.trim().toLowerCase() === 'pending changes') {
+      if (fullPacket.canEdit === true) {
         // Pending Changes goes directly to the form. All other statuses are
         // view-only; there is no separate Edit Checklist button.
         edit(fullPacket);
@@ -1611,6 +1692,8 @@ export default function App() {
   const creators = galleryMetadata?.creators ?? [];
   const projects = galleryMetadata?.projects ?? [];
   const personalFilterAvailable = galleryMetadata?.personalFilterAvailable ?? false;
+  const access = galleryMetadata?.access;
+  const isAdmin = Boolean(access?.isGlobalAdmin || access?.adminRegions?.length);
   const statusCounts = new Map((currentGallery?.statuses ?? []).map(option => [option.key, option.count]));
   const statusFilters = [
     { key: '', label: 'Open checklists', tone: 'all' },
@@ -1650,7 +1733,7 @@ export default function App() {
         </div>}
         {loading && <p role="status">Loading survey data…</p>}
 
-        {draft ? <>
+        {adminScreen && access?.isGlobalAdmin ? <AdminManagement token={accessToken} regions={regionOptions} onBack={() => { setAdminScreen(false); refresh(); }} onChanged={refresh}/> : draft ? <>
           <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { if (dirty && !window.confirm('You have unsaved changes. Discard them and return to the checklist list?')) return; openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setSavedDetailsNeedRefresh(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Back to checklists</button>{!draft.id && <h1>New Field Packet Checklist</h1>}{draft.id > 0 && <StatusBadge status={draft.status}/>}</div>
           <div className="form" key={resetRevision}>
             <section className="panel general-info-panel" inert={saving}>
@@ -1836,7 +1919,7 @@ export default function App() {
             </footer>
           </div>
         </> : !selected ? <>
-          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{galleryPending ? 'Loading checklists…' : currentGalleryError ? 'Unable to refresh checklists' : matchingTotal + ' of ' + galleryTotal + (status === 'complete' ? ' completed checklists' : ' open checklists')}</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button className="home-secondary-button" onClick={refresh} disabled={galleryPending}>Refresh</button></div></div>
+          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{galleryPending ? 'Loading checklists…' : currentGalleryError ? 'Unable to refresh checklists' : matchingTotal + ' of ' + galleryTotal + (status === 'complete' ? ' completed checklists' : ' open checklists')}</p></div><div className="toolbar">{access?.isGlobalAdmin && <button className="home-secondary-button" onClick={() => setAdminScreen(true)}>Administration</button>}<button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button className="home-secondary-button" onClick={refresh} disabled={galleryPending}>Refresh</button></div></div>
           <div className="home-status-filters" role="group" aria-label="Filter checklists by status">
             {statusFilters.map(option => <button type="button" key={option.key}
               className={'home-status-filter home-status-' + option.tone + (status === option.key ? ' is-active' : '')}
@@ -1856,12 +1939,13 @@ export default function App() {
               <CatalogCombo label="Sort" value={sortOrder} options={[{ value: "newest", label: "Newest first" }, { value: "oldest", label: "Oldest first" }]} clearable={false} onChange={value => { setSortOrder(value === "oldest" ? "oldest" : "newest"); setGalleryPage(1); }}/>
             </div>
             <div className="home-filter-actions">
-              <label className="home-mine-filter" title={!personalFilterAvailable && galleryMetadata ? 'Your employee identity could not be resolved.' : undefined}>
+              {isAdmin && <label className="field">Region<select value={regionFilter} onChange={event => { setRegionFilter(event.target.value); setGalleryPage(1); }}><option value="">All accessible regions</option>{regionOptions.map(region => <option key={region.code} value={region.code}>{region.code} — {region.name}</option>)}</select></label>}
+              {isAdmin && <label className="home-mine-filter" title={!personalFilterAvailable && galleryMetadata ? 'Your employee identity could not be resolved.' : undefined}>
                 <input type="checkbox" checked={myChecklistsOnly} disabled={!personalFilterAvailable && !myChecklistsOnly}
                   onChange={event => { setMyChecklistsOnly(event.target.checked); setGalleryPage(1); }}/>
                 <span>My checklists</span>
-              </label>
-              <button className="home-secondary-button" onClick={() => { setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest'); setMyChecklistsOnly(false); setGalleryPage(1); }}>Clear Filters</button>
+              </label>}
+              <button className="home-secondary-button" onClick={() => { setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest'); setMyChecklistsOnly(false); setRegionFilter(''); setGalleryPage(1); }}>Clear Filters</button>
             </div>
           </section>
           {currentGalleryError && <p className="gallery-error" role="alert">{currentGalleryError}</p>}
@@ -1871,7 +1955,7 @@ export default function App() {
             </div> : currentGalleryError ? <p className="checklist-empty">Select Refresh to try again.</p> : filtered.length === 0 ?
             <p className="checklist-empty">{status === 'complete' ? 'No completed checklists match your filters.' : !status ? 'No open checklists match your filters. Select Complete to view completed requests.' : 'No checklists match your filters.'}</p> :
             filtered.map(p => {
-              const canEdit = p.status.trim().toLowerCase() === 'pending changes';
+              const canEdit = p.canEdit === true;
               return <button type="button" className="item checklist-row" key={p.id}
                 onClick={() => void open(p)}
                 aria-label={(canEdit ? 'Edit' : 'View') + ' checklist, ' +
@@ -1888,6 +1972,7 @@ export default function App() {
                   <span className="checklist-row-title">{p.jobNames || 'Untitled checklist'}</span>
                   <span className="checklist-row-meta">
                     <span className="checklist-row-project"><span className="checklist-meta-label">Project</span> {p.jobNumbers || 'Not specified'}</span>
+                    {isAdmin && p.region && <><span className="checklist-row-separator" aria-hidden="true">·</span><span>{p.region}</span></>}
                     {p.region === 'SE' && (p.locationName || p.location) && <>
                       <span className="checklist-row-separator" aria-hidden="true">·</span>
                       <span>{p.locationName || p.location}</span>
@@ -1956,7 +2041,7 @@ export default function App() {
               <span className="muted">Status not verified</span>
               <button type="button" disabled={loading || saving} onClick={() => void open(selected, true)}>Reload checklist</button>
             </> : <StatusBadge status={selected.status}/>}
-            <span className="muted checklist-readonly-note">{savedDetailsNeedRefresh ? 'Read-only until saved details are refreshed' : 'Read-only · Editing is available only when status is Pending Changes'}</span>
+            <span className="muted checklist-readonly-note">{savedDetailsNeedRefresh ? 'Read-only until saved details are refreshed' : 'Read-only · Editing requires permission and Pending Changes status'}</span>
           </div>
           <div className="form packet-detail">
             <section className="panel general-info-panel">
