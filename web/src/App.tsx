@@ -43,6 +43,13 @@ function StatusBadge({ status }: { status: string }) {
   </span>;
 }
 
+function formatChecklistCreatedDate(value?: string | null) {
+  const timestamp = Date.parse(value ?? '');
+  return Number.isFinite(timestamp)
+    ? new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(timestamp))
+    : 'Not available';
+}
+
 function formatPhaseDate(value: string) {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
   if (!match) return value;
@@ -810,6 +817,7 @@ export default function App() {
   const [taskOptionsReload, setTaskOptionsReload] = useState(0);
 
   const [search, setSearch] = useState('');
+  const [myChecklistsOnly, setMyChecklistsOnly] = useState(false);
   const [createdBy, setCreatedBy] = useState('');
   const [projectNumber, setProjectNumber] = useState('');
   const [status, setStatus] = useState('');
@@ -919,7 +927,7 @@ export default function App() {
     } catch (e) { setError(e instanceof Error ? e.message : 'Failed to load checklists.'); }
     finally { setLoading(false); }
   };
-  useEffect(() => { if (account) void refresh(); }, [account?.homeAccountId]);
+  useEffect(() => { setMyChecklistsOnly(false); if (account) void refresh(); }, [account?.homeAccountId]);
   const loadChecklist = async (id: number): Promise<Packet> => {
     const token = await accessToken();
     const [packetResponse, phaseResponse] = await Promise.all([
@@ -1545,13 +1553,21 @@ export default function App() {
   const creators = useMemo(() => [...new Set(packets.map(p => p.createdBy ?? '').filter(Boolean))].sort(), [packets]);
   const projects = useMemo(() => [...new Set(packets.map(p => p.jobNumbers).filter(Boolean))].sort(), [packets]);
   const statuses = useMemo(() => [...new Set(packets.map(p => p.status).filter(Boolean))].sort(), [packets]);
+  const personalFilterAvailable = packets.some(p => typeof p.isMine === 'boolean');
   const filtered = useMemo(() => packets.filter(p =>
+    (!myChecklistsOnly || p.isMine === true) &&
     (p.jobNames + ' ' + p.jobNumbers).toLowerCase().includes(search.toLowerCase()) &&
     (!createdBy || p.createdBy === createdBy) &&
     (!projectNumber || p.jobNumbers === projectNumber) &&
     (!status || p.status === status)
-  ).sort((a, b) => sortOrder === 'newest' ? b.id - a.id : a.id - b.id),
-  [packets, search, createdBy, projectNumber, status, sortOrder]);
+  ).sort((a, b) => {
+    const aDate = Date.parse(a.createdAtUtc ?? '');
+    const bDate = Date.parse(b.createdAtUtc ?? '');
+    // Missing legacy timestamps sort last, irrespective of direction.
+    if (Number.isFinite(aDate) !== Number.isFinite(bDate)) return Number.isFinite(aDate) ? -1 : 1;
+    const comparison = (Number.isFinite(aDate) && Number.isFinite(bDate) ? aDate - bDate : 0) || a.id - b.id;
+    return sortOrder === 'newest' ? -comparison : comparison;
+  }), [packets, search, createdBy, projectNumber, status, sortOrder, myChecklistsOnly]);
 
   return <>
     <header className="app-header"><div className="brand"><span className="brand-mark">▦</span><span>Survey Field Packet Checklist</span></div><span>{account?.username ?? 'Microsoft sign-in required'}</span></header>
@@ -1751,7 +1767,7 @@ export default function App() {
             </footer>
           </div>
         </> : !selected ? <>
-          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{filtered.length} of {packets.length} checklists</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button onClick={() => void refresh()} disabled={loading}>Refresh</button></div></div>
+          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{filtered.length} of {packets.length} checklists</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button className="home-secondary-button" onClick={() => void refresh()} disabled={loading}>Refresh</button></div></div>
           <section className="panel home-filter-panel">
             <div className="filters">
               <label className="field">Search<input value={search} onChange={e => setSearch(e.target.value)} placeholder="Job name or project number" /></label>
@@ -1760,7 +1776,14 @@ export default function App() {
               <CatalogCombo label="Status" value={status} options={statuses} placeholder="All statuses" onChange={setStatus}/>
               <CatalogCombo label="Sort" value={sortOrder} options={[{ value: "newest", label: "Newest first" }, { value: "oldest", label: "Oldest first" }]} clearable={false} onChange={value => setSortOrder(value === "oldest" ? "oldest" : "newest")}/>
             </div>
-            <div className="toolbar"><button onClick={() => { setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest'); }}>Clear Filters</button></div>
+            <div className="home-filter-actions">
+              <label className="home-mine-filter" title={!personalFilterAvailable && packets.length ? 'Your employee identity could not be resolved.' : undefined}>
+                <input type="checkbox" checked={myChecklistsOnly} disabled={!personalFilterAvailable && !myChecklistsOnly}
+                  onChange={event => setMyChecklistsOnly(event.target.checked)}/>
+                <span>My checklists</span>
+              </label>
+              <button className="home-secondary-button" onClick={() => { setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest'); setMyChecklistsOnly(false); }}>Clear Filters</button>
+            </div>
           </section>
           <div className="list home-gallery checklist-gallery" role="region" aria-label="Field packet checklists" tabIndex={0}>{filtered.length === 0 ?
             <p className="checklist-empty">{loading ? 'Loading…' : 'No checklists match your filters.'}</p> :
@@ -1768,8 +1791,8 @@ export default function App() {
               const canEdit = p.status.trim().toLowerCase() === 'pending changes';
               return <button type="button" className="item checklist-row" key={p.id}
                 onClick={() => void open(p)}
-                aria-label={(canEdit ? 'Edit' : 'View') + ' checklist ' + p.id +
-                  ', ' + (p.jobNames || 'Untitled checklist') + ', ' + p.status}>
+                aria-label={(canEdit ? 'Edit' : 'View') + ' checklist, ' +
+                  (p.jobNames || 'Untitled checklist') + ', ' + (p.jobNumbers || 'No project number') + ', ' + p.status}>
                 <span className="checklist-row-icon" aria-hidden="true">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
                     stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
@@ -1781,10 +1804,17 @@ export default function App() {
                   <span className="checklist-row-title">{p.jobNames || 'Untitled checklist'}</span>
                   <span className="checklist-row-meta">
                     <span className="checklist-row-project"><span className="checklist-meta-label">Project</span> {p.jobNumbers || 'Not specified'}</span>
-                    <span className="checklist-row-separator" aria-hidden="true">·</span>
-                    <span>{p.region || 'Unassigned region'}</span>
-                    <span className="checklist-row-separator" aria-hidden="true">·</span>
-                    <span>Checklist #{p.id}</span>
+                    {p.region === 'SE' && (p.locationName || p.location) && <>
+                      <span className="checklist-row-separator" aria-hidden="true">·</span>
+                      <span>{p.locationName || p.location}</span>
+                    </>}
+                  </span>
+                  <span className="checklist-row-summary">
+                    <span className="checklist-summary-field"><span>Created by</span><strong>{p.createdBy || 'Not available'}</strong></span>
+                    <span className="checklist-summary-field"><span>Created date</span><strong>{formatChecklistCreatedDate(p.createdAtUtc)}</strong></span>
+                    <span className="checklist-summary-field"><span>Project manager</span><strong>{p.projectManager?.displayName || 'Not assigned'}</strong></span>
+                    <span className="checklist-summary-field"><span>Phases</span><strong>{p.phaseCount ?? (p.phases.length || '—')}</strong></span>
+                    <span className="checklist-summary-field"><span>Earliest due date</span><strong>{p.earliestDueDate ? formatPhaseDate(p.earliestDueDate) : '—'}</strong></span>
                   </span>
                 </span>
                 <span className="checklist-row-end">
