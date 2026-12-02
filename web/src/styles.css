@@ -754,17 +754,26 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
   align-items:center;
   gap:8px;
   min-width:0;
+  padding:4px;
   color:#485665;
   font-size:12px;
   line-height:1.35;
   cursor:pointer;
 }
-.page-editor .approver-toggle input{
-  width:15px;
-  height:15px;
+.page-editor .approver-toggle input[type="checkbox"]{
+  appearance:auto;
+  width:17px;
+  height:17px;
+  min-width:17px;
+  min-height:17px;
+  padding:0;
   margin:0;
   flex:none;
   accent-color:var(--accent);
+  cursor:pointer;
+}
+.page-editor .approver-toggle input[type="checkbox"]:focus-visible{
+  outline-offset:1px;
 }
 .page-editor .general-notes-row{
   display:grid;

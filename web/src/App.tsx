@@ -532,7 +532,6 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
       <AdminIcon name="upload" size={27}/>
       <span><strong>{dragging ? 'Drop files to attach' : 'Drag and drop files here'}</strong><small>or <b>browse files</b> · Up to 25 MB per file</small></span>
     </label>
-    <span className="phase-attachment-hint">Files will be uploaded to the SharePoint document library when you save the checklist.</span>
     {error && <p className="phase-file-error" role="alert">{error}</p>}
   </div>;
 }
