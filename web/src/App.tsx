@@ -581,6 +581,178 @@ function CatalogCombo({ label, value, options, onChange, disabled = false, place
     disabled={disabled}
     loading={loading} error={error} emptyMessage={emptyMessage} clearable={clearable}/>;
 }
+// Group the existing flat survey-task rows for display only. The saved JSON,
+// validation limits, and per-subtype notes retain their existing structure.
+function groupSurveyTasks(tasks: SurveyTask[]) {
+  const groups = new Map<string, SurveyTask[]>();
+  for (const task of tasks) {
+    const group = groups.get(task.type);
+    if (group) group.push(task);
+    else groups.set(task.type, [task]);
+  }
+  return Array.from(groups, ([type, rows]) => ({ type, rows }));
+}
+
+type SurveyCatalog = { types: string[]; subtypes: Record<string, string[]> };
+type TaskFieldValidation = (key: string) => {
+  'data-validation-key': string; 'data-invalid': boolean;
+  'aria-invalid': boolean | undefined; 'data-validation-message': string | undefined;
+};
+
+function SurveyTaskChecklist({ phase, catalog, onChange, fieldValidation }: {
+  phase: Phase; catalog: SurveyCatalog; onChange: (tasks: SurveyTask[]) => void;
+  fieldValidation: TaskFieldValidation;
+}) {
+  const groups = groupSurveyTasks(phase.tasks);
+  const [collapsed, setCollapsed] = useState<string[]>(() => groups.slice(1).map(group => group.type));
+  const replaceGroup = (type: string, rows: SurveyTask[]) => {
+    let inserted = false;
+    const next = phase.tasks.flatMap(task => {
+      if (task.type !== type) return [task];
+      if (inserted) return [];
+      inserted = true;
+      return rows;
+    });
+    onChange(next);
+  };
+  const newRow = (type: string, subType = '', notes = ''): SurveyTask =>
+    ({ id: crypto.randomUUID(), type, subType, notes });
+  const addType = () => {
+    if (phase.tasks.length >= 100 || groups.some(group => !group.type)) return;
+    setCollapsed(current => current.filter(type => type !== ''));
+    onChange([...phase.tasks, newRow('')]);
+  };
+  const updateNotes = (id: string, notes: string) =>
+    onChange(phase.tasks.map(task => task.id === id ? { ...task, notes } : task));
+  return <div className="phase-task-section survey-checklist">
+    <div className="phase-task-header">
+      <div className="phase-task-title"><h3>Survey tasks</h3>
+        <span>Select the work required for this phase.</span>
+      </div>
+      <button type="button" {...fieldValidation('tasks-' + phase.phaseId)}
+        disabled={phase.tasks.length >= 100 || groups.some(group => !group.type)}
+        onClick={addType}>+ Add survey type</button>
+    </div>
+    {!groups.length && <div className="phase-task-empty">
+      <span className="phase-task-empty-icon" aria-hidden="true">+</span>
+      <span>No survey work selected. Select <strong>Add survey type</strong> to begin.</span>
+    </div>}
+    {groups.map(({ type, rows }) => {
+      const options = [...new Set([...(catalog.subtypes[type] ?? []).filter(Boolean),
+        ...rows.map(row => row.subType).filter(Boolean)])];
+      const count = new Set(rows.map(row => row.subType).filter(Boolean)).size;
+      const invalid = rows.some(row => fieldValidation('task-' + phase.phaseId + '-' + row.id)['data-invalid']);
+      const expanded = !type || invalid || !collapsed.includes(type);
+      const availableTypes = [...new Set([...(type ? [type] : []), ...catalog.types])]
+        .filter(option => !groups.some(group => group.type !== type && group.type === option));
+      const changeType = (next: string) => {
+        if (next === type) return;
+        if (rows.some(row => row.subType || row.notes.trim()) &&
+          !window.confirm('Changing the survey type will clear its selected subtypes and notes. Continue?')) return;
+        setCollapsed(current => current.filter(item => item !== next && item !== type));
+        replaceGroup(type, [{ ...rows[0], type: next, subType: '', notes: '' }]);
+      };
+      const toggle = (subType: string, checked: boolean) => {
+        if (checked) {
+          if (rows.some(row => row.subType === subType)) return;
+          // Reuse an empty type-only row rather than storing a redundant entry.
+          // Keep legacy/general notes on that row if it contains any.
+          const reusable = rows.find(row => !row.subType && !row.notes);
+          if (!reusable && phase.tasks.length >= 100) return;
+          replaceGroup(type, reusable
+            ? rows.map(row => row === reusable ? { ...row, subType } : row)
+            : [...rows, newRow(type, subType)]);
+        } else {
+          const removed = rows.filter(row => row.subType === subType);
+          if (removed.some(row => row.notes.trim()) &&
+            !window.confirm('Deselect this subtype and remove its notes?')) return;
+          const remaining = rows.filter(row => row.subType !== subType);
+          replaceGroup(type, remaining.length ? remaining : [{ ...rows[0], subType: '', notes: '' }]);
+        }
+      };
+      const remove = () => {
+        if (rows.some(row => row.subType || row.notes.trim()) &&
+          !window.confirm('Remove this survey type and all of its selected subtypes and notes?')) return;
+        replaceGroup(type, []);
+      };
+      return <section className="survey-type-card" key={type || '__new_type__'}>
+        <div className="survey-type-heading">
+          <button type="button" className="survey-type-toggle" disabled={!type || invalid}
+            aria-expanded={expanded}
+            onClick={() => setCollapsed(current => expanded ? [...current, type] : current.filter(item => item !== type))}>
+            <span className="survey-type-heading-copy">
+              <strong>{type || 'New survey type'}</strong>
+              <span>{count ? count + (count === 1 ? ' subtype selected' : ' subtypes selected') : 'No subtypes selected'}</span>
+            </span>
+            <span aria-hidden="true">{expanded ? '▴' : '▾'}</span>
+          </button>
+          <button type="button" className="survey-type-remove" aria-label={'Remove ' + (type || 'new survey type')}
+            title="Remove survey type" onClick={remove}>×</button>
+        </div>
+        <div className="survey-type-body" hidden={!expanded}>
+          <div {...(!type ? fieldValidation('task-' + phase.phaseId + '-' + rows[0].id) : {})}>
+            <CatalogCombo label="Type" value={type} options={availableTypes} onChange={changeType}/>
+          </div>
+          {type && <>
+            <div className="survey-subtype-heading">
+              <strong>Sub Types</strong>
+              <span>{count} of {options.length} selected</span>
+            </div>
+            {options.length ? <div className="survey-subtype-list">
+              {options.map(subType => {
+                const selected = rows.filter(row => row.subType === subType);
+                const checked = selected.length > 0;
+                const canAdd = phase.tasks.length < 100 || rows.some(row => !row.subType && !row.notes);
+                return <div key={subType} className={'survey-subtype-option' + (checked ? ' is-selected' : '')}>
+                  <label className="survey-subtype-check">
+                    <input type="checkbox" checked={checked} disabled={!checked && !canAdd}
+                      onChange={event => toggle(subType, event.target.checked)}/>
+                    <span>{subType}</span>
+                  </label>
+                  {selected.map((row, index) => <label className="field survey-subtype-notes" key={row.id}
+                    {...fieldValidation('task-' + phase.phaseId + '-' + row.id)}>
+                    <span>{selected.length > 1 ? 'Notes ' + (index + 1) : 'Notes (optional)'}</span>
+                    <input value={row.notes} maxLength={4000} placeholder="Add notes"
+                      onChange={event => updateNotes(row.id, event.target.value)}/>
+                  </label>)}
+                </div>;
+              })}
+            </div> : <span className="muted">No subtypes available for this survey type.</span>}
+            {rows.filter(row => !row.subType).map(row => <label className="field survey-general-notes" key={row.id}
+              {...fieldValidation('task-' + phase.phaseId + '-' + row.id)}>
+              <span>General notes (optional)</span>
+              <input value={row.notes} maxLength={4000} placeholder="Add notes for this survey type"
+                onChange={event => updateNotes(row.id, event.target.value)}/>
+            </label>)}
+          </>}
+        </div>
+      </section>;
+    })}
+  </div>;
+}
+
+function ReadOnlySurveyTasks({ phase }: { phase: Phase }) {
+  return <div className="phase-task-section survey-checklist" aria-label={'Survey tasks for ' + phase.phase}>
+    <div className="phase-task-header"><div className="phase-task-title"><h3>Survey tasks</h3></div></div>
+    {phase.tasks.length ? groupSurveyTasks(phase.tasks).map(({ type, rows }) =>
+      <section className="survey-type-card" key={type}>
+        <div className="survey-type-heading readonly-survey-type-heading">
+          <strong>{type || 'Survey type not specified'}</strong>
+          <span>{rows.filter(row => row.subType).length} selected</span>
+        </div>
+        <div className="survey-subtype-list readonly-survey-subtypes">
+          {rows.map(row => <div className="survey-subtype-option" key={row.id}>
+            <div className="survey-subtype-check">
+              {row.subType && <span className="survey-readonly-check" aria-hidden="true">✓</span>}
+              <span>{row.subType || 'General survey work'}</span>
+            </div>
+            {row.notes && <div className="survey-subtype-notes readonly-survey-notes"><ReadOnlyField label="Notes" value={row.notes}/></div>}
+          </div>)}
+        </div>
+      </section>) : <div className="phase-task-empty">No survey tasks have been added.</div>}
+  </div>;
+}
+
 type ProjectOption = { projectNumber: string; projectName: string };
 const projectNumberName = (project: ProjectOption) => [project.projectNumber, project.projectName].filter(Boolean).join(' — ');
 
@@ -997,24 +1169,6 @@ export default function App() {
     })();
     return () => controller.abort();
   }, [needsLocations, account?.homeAccountId]);
-  const addSurveyTask = (phaseId: number) => {
-    const task: SurveyTask = { id: crypto.randomUUID(), type: '', subType: '', notes: '' };
-    setDraft(current => current ? {
-      ...current,
-      phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, tasks: [...p.tasks, task] } : p)
-    } : null);
-  };
-  const updateSurveyTask = (phaseId: number, taskId: string, changes: Partial<SurveyTask>) =>
-    setDraft(current => current ? {
-      ...current,
-      phases: current.phases.map(p => p.phaseId === phaseId
-        ? { ...p, tasks: p.tasks.map(t => t.id === taskId ? { ...t, ...changes } : t) } : p)
-    } : null);
-  const deleteSurveyTask = (phaseId: number, taskId: string) =>
-    setDraft(current => current ? {
-      ...current,
-      phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, tasks: p.tasks.filter(t => t.id !== taskId) } : p)
-    } : null);
   const edit = (packet: Packet) => {
     setPartialSave(false);
     setSavedDetailsNeedRefresh(false);
@@ -1569,41 +1723,8 @@ export default function App() {
                       <input type="date" value={p.dueDate} onChange={e => updatePhase(p.phaseId, { dueDate: e.target.value })}/>
                     </label>
                   </div>
-                  <div className="phase-task-section">
-                    <div className="phase-task-header">
-                      <div className="phase-task-title">
-                        <h3>Survey tasks</h3>
-                        
-                      </div>
-                      <button type="button" {...fieldValidation("tasks-" + p.phaseId)} disabled={p.tasks.length >= 100} onClick={() => addSurveyTask(p.phaseId)}>+ Add task</button>
-                    </div>
-                    {p.tasks.length === 0
-                      ? <div className="phase-task-empty">
-                          <span className="phase-task-empty-icon" aria-hidden="true">+</span>
-                          <span>No tasks yet. Select <strong>Add task</strong> to get started.</span>
-                        </div>
-                      : p.tasks.map((task, taskIndex) => <div className="phase-task-row" key={task.id} {...fieldValidation("task-" + p.phaseId + "-" + task.id)}>
-                    <div className="phase-task-input">
-                      <CatalogCombo label="Type" value={task.type}
-                        options={task.type && !taskOptions.types.includes(task.type)
-                          ? [task.type, ...taskOptions.types] : taskOptions.types}
-                        onChange={type => updateSurveyTask(p.phaseId, task.id, { type, subType: '' })}/>
-                    </div>
-                    <div className="phase-task-input">
-                      <CatalogCombo label="Sub Type" value={task.subType}
-                        options={task.subType && !(taskOptions.subtypes[task.type] ?? []).includes(task.subType)
-                          ? [task.subType, ...(taskOptions.subtypes[task.type] ?? [])]
-                          : (taskOptions.subtypes[task.type] ?? [])}
-                        disabled={!task.type}
-                        onChange={subType => updateSurveyTask(p.phaseId, task.id, { subType })}/>
-                    </div>
-                    <label className="field phase-task-input"><span className="phase-mobile-label">Notes</span>
-                      <input placeholder="Enter notes" value={task.notes} onChange={e => updateSurveyTask(p.phaseId, task.id, { notes: e.target.value })}/>
-                    </label>
-                    <button type="button" className="phase-icon-button" aria-label={'Delete task ' + (taskIndex + 1)} title="Delete task"
-                      onClick={() => deleteSurveyTask(p.phaseId, task.id)}>✕</button>
-                  </div>)}
-                  </div>
+                  <SurveyTaskChecklist phase={p} catalog={taskOptions}
+                    fieldValidation={fieldValidation} onChange={tasks => updatePhase(p.phaseId, { tasks })}/>
                   <PhaseAttachments packetId={draft.id} phaseId={p.phaseId}
                     canLoad={draft.id > 0 && Boolean(selected?.phases.some(previous => previous.phaseId === p.phaseId))}
                     staged={stagedAttachments[p.phaseId] ?? []} onStage={queueFiles} onUnstage={unqueueFile}
@@ -1741,16 +1862,7 @@ export default function App() {
                         {phase.task && <ReadOnlyField label="Task" value={phase.task}/>}
                         <ReadOnlyField label="Due date" value={phase.dueDate ? formatPhaseDate(phase.dueDate) : ''}/>
                       </div>
-                      <div className="phase-task-section" aria-label={'Survey tasks for ' + (phase.phase || 'phase ' + phase.phaseId)}>
-                        <div className="phase-task-header">
-                          <div className="phase-task-title"><h3>Survey tasks</h3></div>
-                        </div>
-                        {phase.tasks.length ? phase.tasks.map(task => <div className="phase-task-row readonly-task-row" key={task.id}>
-                          <ReadOnlyField label="Type" value={task.type} chips/>
-                          <ReadOnlyField label="Sub Type" value={task.subType} chips/>
-                          <div className="readonly-task-notes"><ReadOnlyField label="Notes" value={task.notes}/></div>
-                        </div>) : <div className="phase-task-empty">No survey tasks have been added.</div>}
-                      </div>
+                      <ReadOnlySurveyTasks phase={phase}/>
                       <ReadOnlyPhaseAttachments packetId={selected.id} phaseId={phase.phaseId} token={accessToken} onCount={reportAttachmentCount}/>
                     </div>
                   </div>;
