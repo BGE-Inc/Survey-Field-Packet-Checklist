@@ -783,8 +783,9 @@ function ProjectCombo({ selected, query, options, loading, error, onQuery, onSel
 type SurveyAccess = { employeeNumber: string; role: string; isGlobalAdmin: boolean; adminRegions: string[] };
 type AdminAssignment = { id: number; employeeNumber: string; displayName: string; role: string; region: string | null; isActive: boolean };
 
-function AdminManagement({ token, regions, onBack, onChanged }: {
+function AdminManagement({ token, regions, regionsLoading, regionsError, onBack, onChanged }: {
   token: () => Promise<string>; regions: { code: string; name: string }[];
+  regionsLoading: boolean; regionsError: string;
   onBack: () => void; onChanged: () => void;
 }) {
   const [rows, setRows] = useState<AdminAssignment[]>([]);
@@ -836,18 +837,22 @@ function AdminManagement({ token, regions, onBack, onChanged }: {
   const filtered = rows.filter(row => (row.displayName + ' ' + row.employeeNumber + ' ' + row.role + ' ' + (row.region ?? '')).toLowerCase().includes(search.toLowerCase()));
   return <>
     <div className="toolbar home-toolbar"><div><button className="home-secondary-button" onClick={onBack}>← Back to checklists</button><h1>Administrator Management</h1><p>Manage administrator roles and region assignments.</p></div>
-      <div className="toolbar"><button onClick={() => start(null)} disabled={busy || loading}>+ Add Admin</button><button className="home-secondary-button" onClick={() => void load()} disabled={busy || loading}>Refresh</button></div></div>
+      <div className="toolbar"><button onClick={() => start(null)} disabled={busy || loading}>+ Add Admin</button><button className="home-secondary-button" onClick={() => { onChanged(); void load(); }} disabled={busy || loading}>Refresh</button></div></div>
     <section className="panel"><div className="toolbar"><strong>{rows.filter(row => row.isActive && row.role === 'GlobalAdmin').length} active Global Admin assignments</strong><span>{rows.filter(row => row.isActive && row.role === 'RegionAdmin').length} active Regional Admin assignments</span></div></section>
     {error && <p className="gallery-error" role="alert">{error}</p>}
     {formOpen && <section className="panel"><h2>{editing ? 'Edit administrator assignment' : 'Add administrator assignment'}</h2>
       <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
         {editing ? <p><strong>{editing.displayName}</strong> · {editing.employeeNumber}</p> : <PeoplePicker label="Employee" value={person} onChange={setPerson} token={token}/>}
         <label className="field">Role<select value={role} onChange={event => setRole(event.target.value)}><option value="RegionAdmin">Regional Admin</option><option value="GlobalAdmin">Global Admin</option></select></label>
-        {role === 'RegionAdmin' && <label className="field">Region<select value={region} onChange={event => setRegion(event.target.value)}><option value="">Select region</option>{regions.map(r => <option key={r.code} value={r.code}>{r.code} — {r.name}</option>)}</select></label>}
+        {role === 'RegionAdmin' && <label className="field">Region<select value={region}
+          disabled={regionsLoading || !regions.length} onChange={event => setRegion(event.target.value)}>
+          <option value="">{regionsLoading ? 'Loading regions…' : regionsError ? 'Regions unavailable' : 'Select region'}</option>
+          {regions.map(r => <option key={r.code} value={r.code}>{r.code} — {r.name}</option>)}
+        </select>{regionsError && <span className="region-field-error" role="alert">{regionsError} Select Refresh to try again.</span>}</label>}
         <label><input type="checkbox" checked={active} onChange={event => setActive(event.target.checked)}/> Active assignment</label>
         <p className="muted">Add a separate assignment for each region. Deactivate an assignment to revoke access.</p>
       </fieldset>
-      <div className="toolbar"><button disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save assignment'}</button><button className="home-secondary-button" disabled={busy} onClick={() => setFormOpen(false)}>Cancel</button></div>
+      <div className="toolbar"><button disabled={busy || (role === 'RegionAdmin' && (regionsLoading || !regions.some(r => r.code === region)))} onClick={() => void save()}>{busy ? 'Saving…' : 'Save assignment'}</button><button className="home-secondary-button" disabled={busy} onClick={() => setFormOpen(false)}>Cancel</button></div>
     </section>}
     <section className="panel"><label className="field">Search administrators<input value={search} onChange={event => setSearch(event.target.value)} placeholder="Employee, number or region"/></label>
       {loading ? <p role="status">Loading administrators…</p> : <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}><thead><tr>{['Employee','Role','Region','Status','Action'].map(title => <th key={title} style={{ padding: '12px 8px' }}>{title}</th>)}</tr></thead><tbody>
@@ -897,6 +902,7 @@ export default function App() {
   const [taskOptionsError, setTaskOptionsError] = useState('');
   const [regionOptions, setRegionOptions] = useState<{ code: string; name: string }[]>([]);
   const [regionOptionsError, setRegionOptionsError] = useState('');
+  const [regionOptionsLoading, setRegionOptionsLoading] = useState(false);
   const [locationOptions, setLocationOptions] = useState<{ code: string; name: string }[]>([]);
   const [locationOptionsError, setLocationOptionsError] = useState('');
   const [locationsLoading, setLocationsLoading] = useState(false);
@@ -1207,9 +1213,14 @@ export default function App() {
     void loadTaskOptions();
     return () => controller.abort();
   }, [draft !== null, account?.homeAccountId, taskOptionsReload]);
+  // Regions are shared by the gallery, administrator management and editor.
+  // Load independently of whether an individual checklist is open.
   useEffect(() => {
-    if ((!draft && !selected) || !account) return;
+    setRegionOptions([]);
+    setRegionOptionsError('');
+    if (!account) { setRegionOptionsLoading(false); return; }
     const controller = new AbortController();
+    setRegionOptionsLoading(true);
     const loadRegions = async () => {
       try {
         const token = await accessToken();
@@ -1232,11 +1243,13 @@ export default function App() {
           setRegionOptions([]);
           setRegionOptionsError(e instanceof Error ? e.message : 'Could not load regions.');
         }
+      } finally {
+        if (!controller.signal.aborted) setRegionOptionsLoading(false);
       }
     };
     void loadRegions();
     return () => controller.abort();
-  }, [Boolean(draft || selected), account?.homeAccountId]);
+  }, [account?.homeAccountId, galleryRevision]);
   useEffect(() => {
     setProjectPhaseCatalog(null);
     setProjectPhaseError('');
@@ -1733,7 +1746,7 @@ export default function App() {
         </div>}
         {loading && <p role="status">Loading survey data…</p>}
 
-        {adminScreen && access?.isGlobalAdmin ? <AdminManagement token={accessToken} regions={regionOptions} onBack={() => { setAdminScreen(false); refresh(); }} onChanged={refresh}/> : draft ? <>
+        {adminScreen && access?.isGlobalAdmin ? <AdminManagement token={accessToken} regions={regionOptions} regionsLoading={regionOptionsLoading} regionsError={regionOptionsError} onBack={() => { setAdminScreen(false); refresh(); }} onChanged={refresh}/> : draft ? <>
           <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { if (dirty && !window.confirm('You have unsaved changes. Discard them and return to the checklist list?')) return; openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setSavedDetailsNeedRefresh(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Back to checklists</button>{!draft.id && <h1>New Field Packet Checklist</h1>}{draft.id > 0 && <StatusBadge status={draft.status}/>}</div>
           <div className="form" key={resetRevision}>
             <section className="panel general-info-panel" inert={saving}>
@@ -1939,7 +1952,7 @@ export default function App() {
               <CatalogCombo label="Sort" value={sortOrder} options={[{ value: "newest", label: "Newest first" }, { value: "oldest", label: "Oldest first" }]} clearable={false} onChange={value => { setSortOrder(value === "oldest" ? "oldest" : "newest"); setGalleryPage(1); }}/>
             </div>
             <div className="home-filter-actions">
-              {isAdmin && <label className="field">Region<select value={regionFilter} onChange={event => { setRegionFilter(event.target.value); setGalleryPage(1); }}><option value="">All accessible regions</option>{regionOptions.map(region => <option key={region.code} value={region.code}>{region.code} — {region.name}</option>)}</select></label>}
+              {isAdmin && <label className="field">Region<select value={regionFilter} disabled={regionOptionsLoading || !regionOptions.length} onChange={event => { setRegionFilter(event.target.value); setGalleryPage(1); }}><option value="">{regionOptionsLoading ? 'Loading regions…' : regionOptionsError ? 'Regions unavailable' : 'All accessible regions'}</option>{regionOptions.map(region => <option key={region.code} value={region.code}>{region.code} — {region.name}</option>)}</select></label>}
               {isAdmin && <label className="home-mine-filter" title={!personalFilterAvailable && galleryMetadata ? 'Your employee identity could not be resolved.' : undefined}>
                 <input type="checkbox" checked={myChecklistsOnly} disabled={!personalFilterAvailable && !myChecklistsOnly}
                   onChange={event => { setMyChecklistsOnly(event.target.checked); setGalleryPage(1); }}/>
