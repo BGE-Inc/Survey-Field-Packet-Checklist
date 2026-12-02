@@ -37,6 +37,12 @@ function checklistStatusTone(status: string) {
   }
 }
 
+// Normalize workflow aliases for the gallery filters without changing SQL status values.
+function checklistStatusKey(status: string) {
+  const tone = checklistStatusTone(status);
+  return tone === 'neutral' ? 'other:' + status.trim().toLowerCase() : tone;
+}
+
 function StatusBadge({ status }: { status: string }) {
   return <span className={'checklist-row-status checklist-status-' + checklistStatusTone(status)}>
     <span className="checklist-status-dot" aria-hidden="true"/>{status || 'Unknown status'}
@@ -1552,14 +1558,45 @@ export default function App() {
   };
   const creators = useMemo(() => [...new Set(packets.map(p => p.createdBy ?? '').filter(Boolean))].sort(), [packets]);
   const projects = useMemo(() => [...new Set(packets.map(p => p.jobNumbers).filter(Boolean))].sort(), [packets]);
-  const statuses = useMemo(() => [...new Set(packets.map(p => p.status).filter(Boolean))].sort(), [packets]);
   const personalFilterAvailable = packets.some(p => typeof p.isMine === 'boolean');
-  const filtered = useMemo(() => packets.filter(p =>
+  // Counts follow the search and other filters, but never the status filter itself.
+  const matchingChecklists = useMemo(() => packets.filter(p =>
     (!myChecklistsOnly || p.isMine === true) &&
     (p.jobNames + ' ' + p.jobNumbers).toLowerCase().includes(search.toLowerCase()) &&
     (!createdBy || p.createdBy === createdBy) &&
-    (!projectNumber || p.jobNumbers === projectNumber) &&
-    (!status || p.status === status)
+    (!projectNumber || p.jobNumbers === projectNumber)
+  ), [packets, search, createdBy, projectNumber, myChecklistsOnly]);
+  const statusCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const packet of matchingChecklists) {
+      const key = checklistStatusKey(packet.status);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [matchingChecklists]);
+  const statusFilters = useMemo(() => {
+    const options = [
+      { key: '', label: 'All checklists', tone: 'all' },
+      { key: 'pending', label: 'Pending Approval', tone: 'pending' },
+      { key: 'changes', label: 'Pending Changes', tone: 'changes' }
+    ];
+    if (packets.some(p => checklistStatusKey(p.status) === 'approved') || status === 'approved')
+      options.push({ key: 'approved', label: 'Approved', tone: 'approved' });
+    options.push({ key: 'complete', label: 'Complete', tone: 'complete' });
+    // Preserve filter access for any other statuses returned by SQL.
+    const extras = new Map<string, string>();
+    for (const packet of packets) {
+      const key = checklistStatusKey(packet.status);
+      if (key.startsWith('other:') && !extras.has(key))
+        extras.set(key, packet.status.trim() || 'Unknown status');
+    }
+    if (status.startsWith('other:') && !extras.has(status))
+      extras.set(status, status.slice(6) || 'Unknown status');
+    for (const [key, label] of extras) options.push({ key, label, tone: 'neutral' });
+    return options;
+  }, [packets, status]);
+  const filtered = useMemo(() => matchingChecklists.filter(p =>
+    !status || checklistStatusKey(p.status) === status
   ).sort((a, b) => {
     const aDate = Date.parse(a.createdAtUtc ?? '');
     const bDate = Date.parse(b.createdAtUtc ?? '');
@@ -1567,7 +1604,7 @@ export default function App() {
     if (Number.isFinite(aDate) !== Number.isFinite(bDate)) return Number.isFinite(aDate) ? -1 : 1;
     const comparison = (Number.isFinite(aDate) && Number.isFinite(bDate) ? aDate - bDate : 0) || a.id - b.id;
     return sortOrder === 'newest' ? -comparison : comparison;
-  }), [packets, search, createdBy, projectNumber, status, sortOrder, myChecklistsOnly]);
+  }), [matchingChecklists, status, sortOrder]);
 
   return <>
     <header className="app-header"><div className="brand"><span className="brand-mark">▦</span><span>Survey Field Packet Checklist</span></div><span>{account?.username ?? 'Microsoft sign-in required'}</span></header>
@@ -1768,12 +1805,22 @@ export default function App() {
           </div>
         </> : !selected ? <>
           <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{filtered.length} of {packets.length} checklists</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button className="home-secondary-button" onClick={() => void refresh()} disabled={loading}>Refresh</button></div></div>
+          <div className="home-status-filters" role="group" aria-label="Filter checklists by status">
+            {statusFilters.map(option => <button type="button" key={option.key}
+              className={'home-status-filter home-status-' + option.tone + (status === option.key ? ' is-active' : '')}
+              aria-pressed={status === option.key} onClick={() => setStatus(option.key)}>
+              <span className="home-status-filter-label">
+                {option.key && <span className="home-status-filter-dot" aria-hidden="true"/>}
+                {option.label}
+              </span>
+              <strong>{option.key ? statusCounts.get(option.key) ?? 0 : matchingChecklists.length}</strong>
+            </button>)}
+          </div>
           <section className="panel home-filter-panel">
             <div className="filters">
               <label className="field">Search<input value={search} onChange={e => setSearch(e.target.value)} placeholder="Job name or project number" /></label>
               <CatalogCombo label="Created By" value={createdBy} options={creators} placeholder="All requesters" onChange={setCreatedBy}/>
               <CatalogCombo label="Project Number" value={projectNumber} options={projects} placeholder="All projects" onChange={setProjectNumber}/>
-              <CatalogCombo label="Status" value={status} options={statuses} placeholder="All statuses" onChange={setStatus}/>
               <CatalogCombo label="Sort" value={sortOrder} options={[{ value: "newest", label: "Newest first" }, { value: "oldest", label: "Oldest first" }]} clearable={false} onChange={value => setSortOrder(value === "oldest" ? "oldest" : "newest")}/>
             </div>
             <div className="home-filter-actions">
@@ -1801,6 +1848,7 @@ export default function App() {
                   </svg>
                 </span>
                 <span className="checklist-row-details">
+                  <span className="checklist-row-identity">
                   <span className="checklist-row-title">{p.jobNames || 'Untitled checklist'}</span>
                   <span className="checklist-row-meta">
                     <span className="checklist-row-project"><span className="checklist-meta-label">Project</span> {p.jobNumbers || 'Not specified'}</span>
@@ -1809,12 +1857,24 @@ export default function App() {
                       <span>{p.locationName || p.location}</span>
                     </>}
                   </span>
+                  </span>
                   <span className="checklist-row-summary">
-                    <span className="checklist-summary-field"><span>Created by</span><strong>{p.createdBy || 'Not available'}</strong></span>
-                    <span className="checklist-summary-field"><span>Created date</span><strong>{formatChecklistCreatedDate(p.createdAtUtc)}</strong></span>
-                    <span className="checklist-summary-field"><span>Project manager</span><strong>{p.projectManager?.displayName || 'Not assigned'}</strong></span>
-                    <span className="checklist-summary-field"><span>Phases</span><strong>{p.phaseCount ?? (p.phases.length || '—')}</strong></span>
-                    <span className="checklist-summary-field"><span>Earliest due date</span><strong>{p.earliestDueDate ? formatPhaseDate(p.earliestDueDate) : '—'}</strong></span>
+                    <span className="checklist-summary-field">
+                      <span>Created by</span>
+                      <strong>{p.createdBy || 'Not available'}</strong>
+                      <span className="checklist-summary-secondary">{p.createdAtUtc ? formatChecklistCreatedDate(p.createdAtUtc) : 'Date not available'}</span>
+                    </span>
+                    <span className="checklist-summary-field">
+                      <span>Project manager</span>
+                      <strong>{p.projectManager?.displayName || 'Not assigned'}</strong>
+                    </span>
+                    <span className="checklist-summary-field">
+                      <span>Earliest due date</span>
+                      <strong>{p.earliestDueDate ? formatPhaseDate(p.earliestDueDate) : '—'}</strong>
+                      <span className="checklist-summary-secondary">{p.phaseCount != null
+                        ? p.phaseCount + (p.phaseCount === 1 ? ' phase' : ' phases')
+                        : p.phases.length ? p.phases.length + (p.phases.length === 1 ? ' phase' : ' phases') : 'Phase count unavailable'}</span>
+                    </span>
                   </span>
                 </span>
                 <span className="checklist-row-end">
