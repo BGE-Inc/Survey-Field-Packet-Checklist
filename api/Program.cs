@@ -169,9 +169,9 @@ routes.MapPost("/packets/{id:int}/submit", async (
     var claimed = false;
     try
     {
-        var region = await sql.BeginApprovalDispatch(id, dispatchId, ct);
+        var dispatch = await sql.BeginApprovalDispatch(id, dispatchId, ct);
         claimed = true;
-        await workflow.TriggerAsync(id, region, dispatchId, ct);
+        await workflow.TriggerAsync(id, dispatch.Region, dispatchId, dispatch.EventType, ct);
         await sql.CompleteApprovalDispatch(id, dispatchId, true, CancellationToken.None);
         return Results.Accepted(value: new { configured = true, accepted = true, dispatchId });
     }
