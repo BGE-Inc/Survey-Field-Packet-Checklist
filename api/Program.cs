@@ -121,6 +121,12 @@ routes.MapGet("/regions", async (SurveySqlStore sql, CancellationToken ct) =>
     catch (SqlException) { return Results.Problem("Unable to load region options from vp.OrgMapping.", statusCode: 502); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
 });
+routes.MapGet("/locations", async (SurveySqlStore sql, CancellationToken ct) =>
+{
+    try { return Results.Ok(await sql.ReadLocations(ct)); }
+    catch (SqlException) { return Results.Problem("Unable to load Southeast location options from ukg.Locations.", statusCode: 502); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+});
 routes.MapGet("/survey-task-options", async (SurveySqlStore sql, CancellationToken ct) =>
 {
     try { return Results.Ok(await sql.ReadTaskOptions(ct)); }
@@ -272,7 +278,7 @@ record PhaseWrite(int PhaseId, string Phase, string? DueDate, List<TaskWrite>? T
 record PersonWrite(int Id, string? DisplayName, string? Email, string? Number = null);
 record PacketWrite(string JobNames, string JobNumbers, string? SiteAccess, string? Comments, List<PhaseWrite> Phases,
     PersonWrite? ProjectManager, List<PersonWrite>? Techs, PersonWrite? SecondaryApprover, string? Region = null,
-    List<int>? RemovedPhaseIds = null);
+    List<int>? RemovedPhaseIds = null, string? Location = null);
 
 sealed class ProjectLookup(IConfiguration config)
 {
