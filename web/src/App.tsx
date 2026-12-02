@@ -1431,9 +1431,11 @@ export default function App() {
                     {projectMode === 'existing' && p.phase && p.phase !== OTHER_PHASE && <div className="field project-task-field" {...fieldValidation('project-task-' + p.phaseId)}>
                       <label htmlFor={'project-task-select-' + p.phaseId}>Task</label>
                       <select id={'project-task-select-' + p.phaseId} value={p.task ?? ''}
+                        className={!p.task ? 'phase-select-placeholder' : undefined}
                         disabled={!projectTasksForPhase(p.phase, availableProjectTasks).length && !p.task}
-                        onChange={e => updatePhase(p.phaseId, { task: e.target.value || null })}>
-                        <option value="">{projectTasksLoading ? 'Loading tasks…' : projectTaskError ? 'Tasks unavailable' : projectTasksForPhase(p.phase, availableProjectTasks).length ? 'Select task (optional)' : 'No tasks available'}</option>
+                        onChange={e => updatePhase(p.phaseId, { task: e.target.value === '__clear_project_task__' ? null : e.target.value || null })}>
+                        <option value="" disabled hidden>{projectTasksLoading ? 'Loading tasks…' : projectTaskError ? 'Tasks unavailable' : projectTasksForPhase(p.phase, availableProjectTasks).length ? 'Select task (optional)' : 'No tasks available'}</option>
+                        {p.task && <option value="__clear_project_task__">Clear task selection</option>}
                         {p.task && !projectTasksForPhase(p.phase, availableProjectTasks).includes(p.task) && <option value={p.task} disabled>{p.task} (previous selection)</option>}
                         {projectTasksForPhase(p.phase, availableProjectTasks).map(option => <option key={option} value={option}>{option}</option>)}
                       </select>
