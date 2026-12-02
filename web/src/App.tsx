@@ -137,10 +137,12 @@ function validateChecklist(draft: Packet, regions: { code: string }[], different
 }
 
 function PhaseSummary({ phase, attachmentCount }: { phase: Phase; attachmentCount?: number }) {
+  const types = new Set(phase.tasks.map(task => task.type).filter(Boolean)).size;
+  const subtypes = new Set(phase.tasks.filter(task => task.type && task.subType).map(task => task.type + '\u001f' + task.subType)).size;
   return <span className="phase-summary-metadata">
-    <span>{phase.tasks.length} {phase.tasks.length === 1 ? 'survey task' : 'survey tasks'}</span>
-    <span>{attachmentCount === undefined ? 'Attachments: —' : attachmentCount + (attachmentCount === 1 ? ' attachment' : ' attachments')}</span>
-    {phase.dueDate && <span>Due {formatPhaseDate(phase.dueDate)}</span>}
+    <span><AdminIcon name="list" size={13}/>{types} {types === 1 ? 'survey type' : 'survey types'} · {subtypes} {subtypes === 1 ? 'subtype' : 'subtypes'}</span>
+    <span><AdminIcon name="paperclip" size={13}/>{attachmentCount === undefined ? 'Files: —' : attachmentCount + (attachmentCount === 1 ? ' file' : ' files')}</span>
+    {phase.dueDate && <span><AdminIcon name="calendar" size={13}/>Due {formatPhaseDate(phase.dueDate)}</span>}
   </span>;
 }
 
@@ -446,6 +448,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
   const [loading, setLoading] = useState(canLoad);
   const [error, setError] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
   const [filesReady, setFilesReady] = useState(false);
   useEffect(() => {
     onCount(phaseId, canLoad && !filesReady ? undefined : files.filter(file => !pendingDeletes.includes(file.id)).length + staged.length);
@@ -481,7 +484,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
   }, [packetId, phaseId, canLoad, revision]);
 
   const stageFiles = (selected: FileList | null) => {
-    if (!selected?.length) return;
+    if (saving || !selected?.length) return;
     const incoming = Array.from(selected);
     if (incoming.some(file => file.size === 0 || file.size > 25 * 1024 * 1024 ||
       file.name.length > 180 || /[\\/:*?"<>|#%]/.test(file.name))) {
@@ -502,7 +505,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
     {files.map(file => {
       const removed = pendingDeletes.includes(file.id);
       return <div key={file.id} className={'phase-attachment-file' + (removed ? ' phase-attachment-removed' : '')}>
-        <a href={file.url} target="_blank" rel="noopener noreferrer">{file.name}</a>
+        <FileTypeIcon name={file.name}/><a href={file.url} target="_blank" rel="noopener noreferrer">{file.name} <AdminIcon name="external" size={12}/></a>
         {file.size > 0 && <span className="muted">{sizeLabel(file.size)}</span>}
         {removed && <span className="phase-file-status">Remove on save</span>}
         <button type="button" className="phase-file-action" disabled={saving}
@@ -511,7 +514,7 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
       </div>;
     })}
     {staged.map(item => <div key={item.id} className="phase-attachment-file phase-attachment-staged">
-      <StagedAttachmentLink file={item.file}/>
+      <FileTypeIcon name={item.file.name}/><StagedAttachmentLink file={item.file}/>
       <span className="muted">{sizeLabel(item.file.size)}</span>
       <span className="phase-file-status">Ready to upload</span>
       <button type="button" className="phase-file-action" disabled={saving}
@@ -520,10 +523,14 @@ function PhaseAttachments({ packetId, phaseId, canLoad, staged, onStage, onUnsta
     </div>)}
     {!loading && (!canLoad || filesReady) && !files.length && !staged.length &&
       <p className="muted">No files attached yet.</p>}
-    <label className={'phase-upload-control' + (saving ? ' phase-upload-disabled' : '')}>
-      <input ref={fileInput} type="file" multiple disabled={saving}
+    <label className={'phase-upload-control ui-drop-zone' + (saving ? ' phase-upload-disabled' : '') + (dragging ? ' is-dragging' : '')}
+      onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = saving ? 'none' : 'copy'; if (!saving) setDragging(true); }}
+      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
+      onDrop={event => { event.preventDefault(); event.stopPropagation(); setDragging(false); if (!saving) stageFiles(event.dataTransfer.files); }}>
+      <input ref={fileInput} type="file" multiple disabled={saving} aria-label="Browse phase attachments"
         onChange={event => stageFiles(event.target.files)}/>
-      <span>+ Attach files (up to 25 MB each)</span>
+      <AdminIcon name="upload" size={27}/>
+      <span><strong>{dragging ? 'Drop files to attach' : 'Drag and drop files here'}</strong><small>or <b>browse files</b> · Up to 25 MB per file</small></span>
     </label>
     <span className="phase-attachment-hint">Files will be uploaded to the SharePoint document library when you save the checklist.</span>
     {error && <p className="phase-file-error" role="alert">{error}</p>}
@@ -565,7 +572,7 @@ function ReadOnlyPhaseAttachments({ packetId, phaseId, token, onCount }: {
       state === 'error' ? <span role="alert" className="muted">Could not load attachments.</span> :
       files.length ? files.map(file =>
         <div key={file.id} className="phase-attachment-file">
-          <a href={file.url} target="_blank" rel="noopener noreferrer">{file.name}</a>
+          <FileTypeIcon name={file.name}/><a href={file.url} target="_blank" rel="noopener noreferrer">{file.name} <AdminIcon name="external" size={12}/></a>
           {file.size > 0 && <span className="muted">{file.size >= 1024 * 1024 ? (file.size / (1024 * 1024)).toFixed(1) + ' MB' : Math.max(1, Math.ceil(file.size / 1024)) + ' KB'}</span>}
         </div>) :
         <span className="muted">No attachments</span>}
@@ -1255,6 +1262,7 @@ function SurveyApp() {
   const [taskOptionsReload, setTaskOptionsReload] = useState(0);
 
   const [search, setSearch] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [myChecklistsOnly, setMyChecklistsOnly] = useState(false);
   const [createdBy, setCreatedBy] = useState('');
   const [projectNumber, setProjectNumber] = useState('');
@@ -1375,6 +1383,7 @@ function SurveyApp() {
 
   useEffect(() => {
     setMyChecklistsOnly(false);
+    setFiltersOpen(false);
     setAdminScreen(false);
     setRegionFilter('');
     setLocationFilter('');
@@ -2075,6 +2084,20 @@ function SurveyApp() {
   const firstRow = filtered.length ? (currentPage - 1) * pageSize + 1 : 0;
   const lastRow = filtered.length ? firstRow + filtered.length - 1 : 0;
   const paginationDisabled = galleryPending || !currentGallery || Boolean(currentGalleryError);
+  const activeFilters: { label: string; remove: () => void }[] = [];
+  if (createdBy) activeFilters.push({label:'Created by: ' + createdBy, remove:() => setCreatedBy('')});
+  if (projectNumber) activeFilters.push({label:'Project: ' + projectNumber, remove:() => setProjectNumber('')});
+  if (sortOrder !== 'newest') activeFilters.push({label:'Oldest first', remove:() => setSortOrder('newest')});
+  if (isAdmin && regionFilter) activeFilters.push({label:'Region: ' + (regionOptions.find(item => item.code === regionFilter)?.name ?? regionFilter), remove:() => { setRegionFilter(''); setLocationFilter(''); }});
+  if (isAdmin && regionFilter === 'SE' && locationFilter) activeFilters.push({label:'Location: ' + (locationOptions.find(item => item.code === locationFilter)?.name ?? locationFilter), remove:() => setLocationFilter('')});
+  const clearGalleryFilters = () => {
+    setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest');
+    setMyChecklistsOnly(false); setRegionFilter(''); setLocationFilter(''); setGalleryPage(1);
+  };
+  const statusIcons: Record<string, AdminIconName> = {all:'clipboard', pending:'clock', changes:'edit', approved:'check', complete:'check'};
+  const draftCounts = draft ? packetTaskCounts(draft) : {types:0,subtypes:0};
+  const draftAttachmentCount = draft && draft.phases.every(phase => attachmentCounts[phase.phaseId] !== undefined)
+    ? draft.phases.reduce((sum,phase) => sum + (attachmentCounts[phase.phaseId] ?? 0), 0) : null;
 
   const leaveChecklist = async (target: 'checklists' | 'admin' | 'signout' = 'checklists') => {
     if (saving || saveLock.current || (target === 'admin' && !access?.isGlobalAdmin)) return;
@@ -2121,17 +2144,18 @@ function SurveyApp() {
                 <h3 id="approver-feedback-heading">Approver Comments</h3>
                 <p>{draft.approverComments?.trim() || 'No comments provided by the approver.'}</p>
               </section>}
-              <fieldset className="project-mode" disabled={resolvingSavedProject}>
+              <SectionLabel icon="folder">Project information</SectionLabel>
+              <fieldset className="project-mode ui-project-mode" disabled={resolvingSavedProject}>
                 <legend>Project Type *</legend>
-                <div className="project-mode-options">
-                  <div className="project-mode-choice">
-                    <label><input type="radio" name="projectMode" checked={projectMode === 'existing'} onChange={() => switchProjectMode('existing')} aria-describedby="existing-project-help"/> Existing Project</label>
-                    <span id="existing-project-help">Project exists in Vantagepoint and LucidLink.</span>
-                  </div>
-                  <div className="project-mode-choice">
-                    <label><input type="radio" name="projectMode" checked={projectMode === 'new'} onChange={() => switchProjectMode('new')} aria-describedby="new-project-help"/> New Project</label>
-                    <span id="new-project-help">Project does not exist in Vantagepoint or LucidLink.</span>
-                  </div>
+                <div className="ui-project-options">
+                  <label className={'ui-project-choice' + (projectMode === 'existing' ? ' is-selected' : '')}>
+                    <input type="radio" name="projectMode" checked={projectMode === 'existing'} onChange={() => switchProjectMode('existing')}/>
+                    <AdminIcon name="folder" size={19}/><span><strong>Existing Project</strong><small>Use a Vantagepoint and LucidLink project.</small></span>
+                  </label>
+                  <label className={'ui-project-choice' + (projectMode === 'new' ? ' is-selected' : '')}>
+                    <input type="radio" name="projectMode" checked={projectMode === 'new'} onChange={() => switchProjectMode('new')}/>
+                    <AdminIcon name="plus" size={19}/><span><strong>New Project</strong><small>Enter project details manually.</small></span>
+                  </label>
                 </div>
               </fieldset>
               <div className="general-project-region-row">
@@ -2169,13 +2193,15 @@ function SurveyApp() {
                 </div>}
                 </div>
               </div>
+              <SectionLabel icon="users">Project team</SectionLabel>
               <div {...fieldValidation("manager")}><PeoplePicker label="Project Manager *" value={draft.projectManager ? [draft.projectManager] : []} onChange={people => updateDraft({ projectManager: people[0] ?? null })} token={accessToken} /></div>
-              <label className="approver-toggle"><input type="checkbox" checked={differentApprover}
+              <label className="approver-toggle" title="The project manager receives the approval unless another approver is selected."><input type="checkbox" checked={differentApprover}
                 onChange={e => { setDifferentApprover(e.target.checked); if (!e.target.checked) updateDraft({ secondaryApprover: null }); }} />
                 <span>Use a different approver than the project surveyor</span>
               </label>
               {differentApprover && <div {...fieldValidation("approver")}><PeoplePicker label="Approver *" value={draft.secondaryApprover ? [draft.secondaryApprover] : []} onChange={people => updateDraft({ secondaryApprover: people[0] ?? null })} token={accessToken} /></div>}
               <div {...fieldValidation("techs")}><PeoplePicker label="Techs *" multiple value={draft.techs ?? []} onChange={people => updateDraft({ techs: people })} token={accessToken} /></div>
+              <SectionLabel icon="edit">Additional information</SectionLabel>
               <div className="general-notes-row">
                 <label className="field">Site Access<textarea rows={3} value={draft.siteAccess ?? ''}
                   onChange={e => updateDraft({ siteAccess: e.target.value })} placeholder="Site instructions, access details…"/></label>
@@ -2190,6 +2216,9 @@ function SurveyApp() {
                   <h2>Phases</h2>
                   <span className="phase-total-count">{draft.phases.length}</span>
                 </div>
+                <div className="ui-phase-heading-actions">
+                  <button type="button" className="ui-text-button" disabled={!collapsedPhaseIds.length} onClick={() => setCollapsedPhaseIds([])}>Expand all</button>
+                  <button type="button" className="ui-text-button" disabled={!draft.phases.length || collapsedPhaseIds.length === draft.phases.length} onClick={() => setCollapsedPhaseIds(draft.phases.map(phase => phase.phaseId))}>Collapse all</button>
                 <button type="button" {...fieldValidation("add-phase")} onClick={() => {
                   const nextPhaseId = Math.max(0, ...draft.phases.map(p => p.phaseId), ...(selected?.phases.map(p => p.phaseId) ?? [])) + 1;
                   setCollapsedPhaseIds(draft.phases.map(p => p.phaseId));
@@ -2201,7 +2230,8 @@ function SurveyApp() {
                     const list = phaseScrollRef.current;
                     if (list) list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
                   });
-                }}>+ Add Phase</button>
+                }}><AdminIcon name="plus" size={16}/> Add Phase</button>
+                </div>
               </div>
               {taskOptionsError && <div className="phase-file-error" role="alert">
                 {taskOptionsError}
@@ -2220,7 +2250,7 @@ function SurveyApp() {
                     aria-expanded={!collapsedPhaseIds.includes(p.phaseId)}
                     aria-controls={'phase-content-' + p.phaseId}
                     onClick={() => setCollapsedPhaseIds(ids => ids.includes(p.phaseId)
-                      ? draft.phases.filter(phase => phase.phaseId !== p.phaseId).map(phase => phase.phaseId) : [...ids, p.phaseId])}>
+                      ? ids.filter(id => id !== p.phaseId) : [...ids, p.phaseId])}>
                     <span className="phase-card-name">{phaseDisplayName(p) || 'Untitled phase'}</span>
                     <span className="phase-card-summary">
                       <PhaseSummary phase={p} attachmentCount={attachmentCounts[p.phaseId]}/>
@@ -2232,7 +2262,7 @@ function SurveyApp() {
                       aria-label={collapsedPhaseIds.includes(p.phaseId) ? 'Expand phase ' + p.phaseId : 'Collapse phase ' + p.phaseId}
                       aria-expanded={!collapsedPhaseIds.includes(p.phaseId)}
                       onClick={() => setCollapsedPhaseIds(ids => ids.includes(p.phaseId)
-                        ? draft.phases.filter(phase => phase.phaseId !== p.phaseId).map(phase => phase.phaseId) : [...ids, p.phaseId])}>
+                        ? ids.filter(id => id !== p.phaseId) : [...ids, p.phaseId])}>
                       <span aria-hidden="true">{collapsedPhaseIds.includes(p.phaseId) ? '▾' : '▴'}</span>
                     </button>
                     <button type="button" className="phase-card-delete"
@@ -2279,7 +2309,9 @@ function SurveyApp() {
             </section>
             <footer className="checklist-form-footer">
               <div className="checklist-form-footer-copy">
-                <strong>Save your checklist</strong>
+                <strong className="ui-save-state"><span className={'ui-save-dot' + (dirty || !draft.id || partialSave ? ' is-unsaved' : '')}/>{saving ? 'Saving checklist…' : partialSave ? 'Save needs attention' : dirty || !draft.id ? 'Unsaved changes' : 'No unsaved changes'}</strong>
+                <span className="ui-save-metadata">{draft.phases.length} {draft.phases.length === 1 ? 'phase' : 'phases'} · {draftCounts.types} survey {draftCounts.types === 1 ? 'type' : 'types'} · {draftCounts.subtypes} {draftCounts.subtypes === 1 ? 'subtype' : 'subtypes'} · {draftAttachmentCount === null ? 'Files: —' : draftAttachmentCount + (draftAttachmentCount === 1 ? ' file' : ' files')}</span>
+                {validationIssues.length > 0 && <span className="ui-validation-summary">{validationIssues.length} {validationIssues.length === 1 ? 'field needs' : 'fields need'} attention. Check the highlighted fields.</span>}
                 <span>{draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save your changes without submitting, or save and send the checklist back to the approver.' : 'Save the checklist, phases and attachments, then send it for approval.'}</span>
                 {selected?.id === draft.id && selected.phases.some(phase => !draft.phases.some(current => current.phaseId === phase.phaseId)) &&
                   <span className="phase-deletion-notice">Removed phases and their saved attachments will be deleted when you save or resubmit.</span>}
@@ -2288,60 +2320,60 @@ function SurveyApp() {
                 {error && <span className="checklist-form-footer-error" role="alert">{error}</span>}
               </div>
               <div className="checklist-footer-actions">
+                <button type="button" className="checklist-save-secondary" disabled={saving} onClick={() => void leaveChecklist()}>Cancel</button>
                 {canResetChanges && <button type="button" className="checklist-save-secondary checklist-reset-button"
                   disabled={saving || resolvingSavedProject} onClick={resetChanges}>Reset Changes</button>}
                 {draft.id > 0 && draft.status.trim().toLowerCase() === 'pending changes' && <button type="button" className="checklist-save-secondary" disabled={saving || resolvingSavedProject} onClick={() => void save(false)}>Save Changes Only</button>}
               <button type="button" className="checklist-save-button" disabled={saving || resolvingSavedProject}
-                onClick={() => void save()}>{saving ? 'Processing…' : draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save & Resubmit for Approval' : 'Save & Submit for Approval'}</button>
+                onClick={() => void save()}>{saving ? 'Processing…' : draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save & Resubmit for Approval' : 'Save & Submit for Approval'}{!saving && <AdminIcon name="arrow" size={16}/>}</button>
               </div>
             </footer>
           </div>
         </> : !selected ? <>
-          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{galleryPending ? 'Loading checklists…' : currentGalleryError ? 'Unable to refresh checklists' : matchingTotal + ' of ' + galleryTotal + (status === 'complete' ? ' completed checklists' : ' open checklists')}</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}>+ New Checklist</button><button className="home-secondary-button" onClick={refresh} disabled={galleryPending}>Refresh</button></div></div>
+          <div className="toolbar home-toolbar"><div><h1>Field Packet Checklists</h1><p>{galleryPending ? 'Loading checklists…' : currentGalleryError ? 'Unable to refresh checklists' : matchingTotal + ' of ' + galleryTotal + (status === 'complete' ? ' completed checklists' : ' open checklists')}</p></div><div className="toolbar"><button onClick={() => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] })}><AdminIcon name="plus" size={18}/> New Checklist</button><button className="home-secondary-button" onClick={refresh} disabled={galleryPending} title="Refresh checklists"><AdminIcon name="refresh" size={17}/> Refresh</button></div></div>
           <div className="home-status-filters" role="group" aria-label="Filter checklists by status">
             {statusFilters.map(option => <button type="button" key={option.key}
               className={'home-status-filter home-status-' + option.tone + (status === option.key ? ' is-active' : '')}
               aria-pressed={status === option.key} onClick={() => { setStatus(option.key); setGalleryPage(1); }}>
-              <span className="home-status-filter-label">
-                {option.key && <span className="home-status-filter-dot" aria-hidden="true"/>}
-                {option.label}
-              </span>
+              <span className="home-status-filter-label">{option.label}</span>
+              <span className="ui-status-card-icon"><AdminIcon name={statusIcons[option.tone] ?? 'clipboard'} size={20}/></span>
               <strong>{galleryPending || !currentGallery ? '—' : option.key ? statusCounts.get(option.key) ?? 0 : openChecklistCount}</strong>
             </button>)}
           </div>
-          <section className={'panel home-filter-panel' + (isAdmin ? ' home-filter-panel-scoped' : '')}>
-            <div className="filters">
-              <label className="field">Search<input value={search} maxLength={4000} onChange={e => { setSearch(e.target.value); setGalleryPage(1); }} placeholder="Job name or project number" /></label>
+          <section className="panel ui-gallery-controls" aria-label="Checklist filters">
+            <div className="ui-gallery-primary">
+              {isAdmin ? <div className="ui-view-tabs" role="group" aria-label="Checklist view">
+                <button type="button" className={!myChecklistsOnly ? 'is-active' : ''} aria-pressed={!myChecklistsOnly} onClick={() => { setMyChecklistsOnly(false); setGalleryPage(1); }}><AdminIcon name="layers" size={15}/> All accessible</button>
+                <button type="button" className={myChecklistsOnly ? 'is-active' : ''} aria-pressed={myChecklistsOnly} disabled={!personalFilterAvailable && !myChecklistsOnly} onClick={() => { setMyChecklistsOnly(true); setGalleryPage(1); }}><AdminIcon name="users" size={15}/> My checklists</button>
+              </div> : <span className="ui-personal-view"><AdminIcon name="users" size={16}/> My checklists</span>}
+              <label className="ui-gallery-search"><AdminIcon name="search" size={17}/><input aria-label="Search checklists" value={search} maxLength={4000} onChange={e => { setSearch(e.target.value); setGalleryPage(1); }} placeholder="Search job name or project number…"/>
+                {search && <button type="button" className="ui-icon-button" aria-label="Clear search" onClick={() => { setSearch(''); setGalleryPage(1); }}><AdminIcon name="close" size={14}/></button>}
+              </label>
+              <button type="button" className={'ui-secondary ui-filters-toggle' + (filtersOpen ? ' is-active' : '')} aria-expanded={filtersOpen} aria-controls="checklist-advanced-filters" onClick={() => setFiltersOpen(value => !value)}><AdminIcon name="filter" size={17}/> Filters{activeFilters.length > 0 && <span className="ui-filter-count">{activeFilters.length}</span>}<AdminIcon name="chevron" size={14}/></button>
+            </div>
+            <div className="ui-gallery-advanced" id="checklist-advanced-filters" hidden={!filtersOpen}>
               <CatalogCombo label="Created By" value={createdBy} options={creators} placeholder="All requesters" onChange={value => { setCreatedBy(value); setGalleryPage(1); }}/>
               <CatalogCombo label="Project Number" value={projectNumber} options={projects} placeholder="All projects" onChange={value => { setProjectNumber(value); setGalleryPage(1); }}/>
               <CatalogCombo label="Sort" value={sortOrder} options={[{ value: "newest", label: "Newest first" }, { value: "oldest", label: "Oldest first" }]} clearable={false} onChange={value => { setSortOrder(value === "oldest" ? "oldest" : "newest"); setGalleryPage(1); }}/>
+              {isAdmin && <CatalogCombo label="Region" value={regionFilter} options={regionOptions.map(item => ({ value: item.code, label: item.code + ' — ' + item.name }))}
+                placeholder={regionOptionsLoading ? 'Loading regions…' : 'All accessible regions'}
+                disabled={regionOptionsLoading || !regionOptions.length} loading={regionOptionsLoading} error={regionOptionsError}
+                onChange={value => { setRegionFilter(value); setLocationFilter(''); setGalleryPage(1); }}/>}
+              {isAdmin && regionFilter === 'SE' && <CatalogCombo label="Location" value={locationFilter}
+                options={locationOptions.map(item => ({ value: item.code, label: item.code + ' — ' + item.name }))}
+                placeholder={locationsLoading ? 'Loading locations…' : 'All accessible locations'}
+                disabled={locationsLoading || !locationOptions.length} loading={locationsLoading} error={locationOptionsError}
+                onChange={value => { setLocationFilter(value); setGalleryPage(1); }}/>}
             </div>
-            <div className="home-filter-actions">
-              {isAdmin && <div className="home-scope-filters">
-                <CatalogCombo label="Region" value={regionFilter} options={regionOptions.map(item => ({ value: item.code, label: item.code + ' — ' + item.name }))}
-                  placeholder={regionOptionsLoading ? 'Loading regions…' : 'All accessible regions'}
-                  disabled={regionOptionsLoading || !regionOptions.length} loading={regionOptionsLoading} error={regionOptionsError}
-                  onChange={value => { setRegionFilter(value); setLocationFilter(''); setGalleryPage(1); }}/>
-                {regionFilter === 'SE' && <CatalogCombo label="Location" value={locationFilter}
-                  options={locationOptions.map(item => ({ value: item.code, label: item.code + ' — ' + item.name }))}
-                  placeholder={locationsLoading ? 'Loading locations…' : 'All accessible locations'}
-                  disabled={locationsLoading || !locationOptions.length} loading={locationsLoading} error={locationOptionsError}
-                  onChange={value => { setLocationFilter(value); setGalleryPage(1); }}/>}
-              </div>}
-              {isAdmin && <label className="home-mine-filter" title={!personalFilterAvailable && galleryMetadata ? 'Your employee identity could not be resolved.' : undefined}>
-                <input type="checkbox" checked={myChecklistsOnly} disabled={!personalFilterAvailable && !myChecklistsOnly}
-                  onChange={event => { setMyChecklistsOnly(event.target.checked); setGalleryPage(1); }}/>
-                <span>My checklists</span>
-              </label>}
-              <button className="home-secondary-button" onClick={() => { setSearch(''); setCreatedBy(''); setProjectNumber(''); setStatus(''); setSortOrder('newest'); setMyChecklistsOnly(false); setRegionFilter(''); setLocationFilter(''); setGalleryPage(1); }}>Clear Filters</button>
-            </div>
+            {(activeFilters.length > 0 || search || status || myChecklistsOnly) && <div className="ui-filter-chips">
+              {activeFilters.map(item => <button type="button" className="ui-filter-chip" key={item.label} onClick={() => { item.remove(); setGalleryPage(1); }} aria-label={'Remove filter: ' + item.label}>{item.label}<AdminIcon name="close" size={13}/></button>)}
+              <button type="button" className="ui-text-button" onClick={clearGalleryFilters}>Clear filters</button>
+            </div>}
           </section>
           {currentGalleryError && <p className="gallery-error" role="alert">{currentGalleryError}</p>}
           <div ref={galleryScrollRef} className="list home-gallery checklist-gallery" role="region" aria-label="Field packet checklists" aria-busy={galleryPending} tabIndex={0}>
-            {galleryPending ? <div className="gallery-loading" role="status">
-              <span className="attachment-loading-spinner" aria-hidden="true"/> Loading checklists…
-            </div> : currentGalleryError ? <p className="checklist-empty">Select Refresh to try again.</p> : filtered.length === 0 ?
-            <p className="checklist-empty">{status === 'complete' ? 'No completed checklists match your filters.' : !status ? 'No open checklists match your filters. Select Complete to view completed requests.' : 'No checklists match your filters.'}</p> :
+            {galleryPending ? <GallerySkeleton/> : currentGalleryError ? <p className="checklist-empty">Select Refresh to try again.</p> : filtered.length === 0 ?
+            <div className="ui-empty-state"><span><AdminIcon name="clipboard" size={30}/></span><strong>{status === 'complete' ? 'No completed checklists' : !status ? 'No open checklists' : 'No matching checklists'}</strong><p>Try adjusting your search or filters. Completed requests are available under Complete.</p><button type="button" className="ui-secondary" onClick={clearGalleryFilters}>Reset filters</button></div> :
             filtered.map(p => {
               const canEdit = p.canEdit === true;
               return <button type="button" className="item checklist-row" key={p.id}
@@ -2430,6 +2462,7 @@ function SurveyApp() {
             <section className="panel general-info-panel">
               <h2>General Information</h2>
               <div className="general-info-scroll" role="region" aria-label="Saved general information" tabIndex={0}>
+                <SectionLabel icon="folder">Project information</SectionLabel>
                 <ReadOnlyField label="Job Name" value={selected.jobNames}/>
                 <ReadOnlyField label="Project Number" value={selected.jobNumbers}/>
                 <div className={'region-location-row' + (selected.region === 'SE' ? ' has-location' : '')}>
@@ -2437,12 +2470,17 @@ function SurveyApp() {
                     ? selected.region + ' — ' + regionOptions.find(option => option.code === selected.region)?.name : selected.region)} chips/>
                   {selected.region === 'SE' && <ReadOnlyField label="Location" value={locationOptions.find(option => option.code === selected.location)?.name ?? selected.location} chips/>}
                 </div>
+                <SectionLabel icon="users">Project team</SectionLabel>
                 <ReadOnlyField label="Project Manager" value={selected.projectManager?.displayName} chips/>
                 <ReadOnlyField label="Approver" value={selected.secondaryApprover?.displayName || selected.projectManager?.displayName} chips/>
                 <ReadOnlyField label="Techs" value={selected.techs?.map(person => person.displayName)} chips/>
+                <SectionLabel icon="edit">Additional information</SectionLabel>
                 <ReadOnlyField label="Site Access" value={selected.siteAccess} multiline/>
                 <ReadOnlyField label="Comments" value={selected.comments} multiline/>
+                {selected.approverComments?.trim() && <ReadOnlyField label="Approver comments" value={selected.approverComments} multiline/>}
+                <SectionLabel icon="clock">Request information</SectionLabel>
                 <ReadOnlyField label="Created By" value={selected.createdBy}/>
+                <ReadOnlyField label="Created Date" value={formatChecklistCreatedDate(selected.createdAtUtc)}/>
               </div>
             </section>
             <section className="panel phase-panel">
@@ -2451,13 +2489,17 @@ function SurveyApp() {
                   <h2>Phases</h2>
                   <span className="phase-total-count">{detailLoaded ? selected.phases.length : '…'}</span>
                 </div>
+                <div className="ui-phase-heading-actions">
+                  <button type="button" className="ui-text-button" disabled={!detailLoaded || expandedDetailPhaseIds.length === selected.phases.length} onClick={() => setExpandedDetailPhaseIds(selected.phases.map(phase => phase.phaseId))}>Expand all</button>
+                  <button type="button" className="ui-text-button" disabled={!expandedDetailPhaseIds.length} onClick={() => setExpandedDetailPhaseIds([])}>Collapse all</button>
+                </div>
               </div>
               <div className="phase-scroll-area" role="region" aria-label="Saved checklist phases" tabIndex={0}>
-                {!detailLoaded && <p className="muted">Loading saved phases from SQL…</p>}
+                {!detailLoaded && (loading ? <GallerySkeleton/> : <div className="ui-empty-state"><strong>Unable to load saved phases</strong><button type="button" className="ui-secondary" onClick={() => void open(selected, true)}>Try again</button></div>)}
                 {detailLoaded && selected.phases.length === 0 && <p className="muted">No phases have been added to this checklist.</p>}
                 {detailLoaded && selected.phases.map(phase => {
                   const expanded = expandedDetailPhaseIds.includes(phase.phaseId);
-                  const toggle = () => setExpandedDetailPhaseIds(current => current.includes(phase.phaseId) ? [] : [phase.phaseId]);
+                  const toggle = () => setExpandedDetailPhaseIds(current => current.includes(phase.phaseId) ? current.filter(id => id !== phase.phaseId) : [...current, phase.phaseId]);
                   return <div key={phase.phaseId} className={'phase phase-card' + (expanded ? '' : ' phase-card-collapsed')}>
                     <div className="phase-card-header">
                       <div className="phase-index" aria-hidden="true">{String(phase.phaseId).padStart(2, '0')}</div>
