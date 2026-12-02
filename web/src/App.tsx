@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { useMsal } from '@azure/msal-react';
 import { InteractionRequiredAuthError } from '@azure/msal-browser';
 import { scopes } from './auth';
@@ -130,26 +131,175 @@ function ReadOnlyField({ label, value, chips = false, multiline = false }: {
   </div>;
 }
 
+type PickerOption<T> = { key: string; label: string; value: T; detail?: string };
+
+type PickerProps<T> = {
+  label: string; options: PickerOption<T>[]; selected: PickerOption<T>[];
+  onChange: (values: T[]) => void; placeholder: string;
+  multiple?: boolean; clearable?: boolean; disabled?: boolean;
+  query?: string; onQuery?: (query: string) => void;
+  loading?: boolean; error?: string; emptyMessage?: string;
+  remote?: boolean; searchPlaceholder?: string;
+};
+
+// One accessible searchable picker for every dropdown in the application.
+// Selected values are chips; the menu is portaled so panel scrolling cannot clip it.
+function Picker<T>({ label, options, selected, onChange, placeholder,
+  multiple = false, clearable = true, disabled = false, query: controlledQuery,
+  onQuery, loading = false, error = '', emptyMessage = 'No matching options',
+  remote = false, searchPlaceholder = 'Search another option' }: PickerProps<T>) {
+  const [localQuery, setLocalQuery] = useState('');
+  const query = controlledQuery ?? localQuery;
+  const changeQuery = onQuery ?? setLocalQuery;
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const [menuPosition, setMenuPosition] = useState<{ left: number; top?: number; bottom?: number; width: number; maxHeight: number } | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const control = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const id = useId();
+  const term = query.trim().toLowerCase();
+  const matches = options.filter(option =>
+    (!multiple || !selected.some(value => value.key === option.key)) &&
+    (remote || !term || (option.label + ' ' + (option.detail ?? '')).toLowerCase().includes(term)));
+  const optionKeys = matches.map(option => option.key).join('\u0001');
+  const isOpen = open && !disabled;
+  const close = () => { setOpen(false); changeQuery(''); };
+  const openMenu = () => { if (!disabled) { setOpen(true); setActive(0); } };
+  useEffect(() => { setActive(0); }, [query, optionKeys]);
+  useEffect(() => {
+    if (disabled) { setOpen(false); setMenuPosition(null); }
+  }, [disabled]);
+  useEffect(() => {
+    if (!isOpen) { setMenuPosition(null); return; }
+    const position = () => {
+      const anchor = control.current;
+      if (!anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      // Close when the control has scrolled out of its own panel.
+      let ancestor = anchor.parentElement;
+      while (ancestor) {
+        const style = window.getComputedStyle(ancestor);
+        if (/(auto|scroll|hidden|clip)/.test(style.overflowY)) {
+          const bounds = ancestor.getBoundingClientRect();
+          if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) {
+            setOpen(false); return;
+          }
+        }
+        ancestor = ancestor.parentElement;
+      }
+      const below = window.innerHeight - rect.bottom - 8;
+      const above = rect.top - 8;
+      if (below < 40 && above < 40) { setOpen(false); return; }
+      const upwards = below < 220 && above > below;
+      const width = Math.min(Math.max(rect.width, 220), window.innerWidth - 16);
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+      setMenuPosition({ left, width, maxHeight: Math.min(280, Math.max(40, upwards ? above : below)),
+        ...(upwards ? { bottom: window.innerHeight - rect.top + 2 } : { top: rect.bottom + 2 }) });
+    };
+    position();
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!root.current?.contains(target) && !menu.current?.contains(target)) {
+        setOpen(false); changeQuery('');
+      }
+    };
+    document.addEventListener('pointerdown', outside);
+    window.addEventListener('resize', position);
+    window.addEventListener('scroll', position, true);
+    const observer = new ResizeObserver(position);
+    if (control.current) observer.observe(control.current);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      window.removeEventListener('resize', position);
+      window.removeEventListener('scroll', position, true);
+      observer.disconnect();
+    };
+  }, [isOpen, changeQuery]);
+  useEffect(() => {
+    if (!isOpen || loading || error) return;
+    const item = menu.current?.querySelector<HTMLElement>('[data-option-index="' + active + '"]');
+    if (item && menu.current) {
+      const itemRect = item.getBoundingClientRect();
+      const menuRect = menu.current.getBoundingClientRect();
+      if (itemRect.top < menuRect.top) menu.current.scrollTop -= menuRect.top - itemRect.top;
+      else if (itemRect.bottom > menuRect.bottom) menu.current.scrollTop += itemRect.bottom - menuRect.bottom;
+    }
+  }, [isOpen, active, optionKeys, loading, error]);
+  const choose = (option: PickerOption<T>) => {
+    onChange(multiple ? [...selected.map(item => item.value), option.value] : [option.value]);
+    input.current?.focus();
+    close();
+  };
+  const remove = (key: string) => {
+    onChange(selected.filter(item => item.key !== key).map(item => item.value));
+    changeQuery('');
+    input.current?.focus();
+    openMenu();
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Escape') { if (isOpen) { event.preventDefault(); event.stopPropagation(); close(); } return; }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!isOpen) { openMenu(); setActive(event.key === 'ArrowUp' ? Math.max(0, matches.length - 1) : 0); }
+      else setActive(index => Math.max(0, Math.min(matches.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))));
+    }
+    if (event.key === 'Enter' && isOpen && !loading && !error && matches[active]) {
+      event.preventDefault(); choose(matches[active]);
+    }
+    if (event.key === 'Backspace' && clearable && !query && selected.length) {
+      event.preventDefault(); remove(selected[selected.length - 1].key);
+    }
+  };
+  return <div className="field unified-picker" ref={root}
+    onBlur={event => { const target = event.relatedTarget as Node | null; if (!target || (!root.current?.contains(target) && !menu.current?.contains(target))) close(); }}>
+    <label htmlFor={id}>{label}</label>
+    <div ref={control} className={'picker-control unified-picker-control' + (disabled ? ' picker-disabled' : '')}
+      onClick={() => { if (!disabled) { input.current?.focus(); openMenu(); } }}>
+      {selected.map(item => <span className="picker-chip unified-picker-chip" key={item.key} title={item.label}>
+        <span>{item.label}</span>
+        {clearable && <button type="button" className="picker-chip-remove" disabled={disabled}
+          aria-label={'Clear ' + label + ': ' + item.label} title={'Clear ' + item.label}
+          onMouseDown={event => event.preventDefault()}
+          onClick={event => { event.stopPropagation(); remove(item.key); }}>×</button>}
+      </span>)}
+      <input id={id} ref={input} value={query} type="text" role="combobox" disabled={disabled}
+        aria-expanded={isOpen} aria-controls={isOpen ? id + '-options' : undefined} aria-autocomplete="list"
+        aria-activedescendant={isOpen && !loading && !error && matches[active] ? id + '-option-' + active : undefined}
+        autoComplete="off" placeholder={selected.length ? searchPlaceholder : placeholder}
+        onFocus={openMenu} onChange={event => { changeQuery(event.target.value); openMenu(); }}
+        onKeyDown={onKeyDown}/>
+      <button type="button" className="picker-chevron" disabled={disabled}
+        aria-label={(isOpen ? 'Close ' : 'Open ') + label + ' options'} aria-expanded={isOpen}
+        onMouseDown={event => event.preventDefault()}
+        onClick={event => { event.stopPropagation(); if (isOpen) close(); else { input.current?.focus(); openMenu(); } }}>▾</button>
+    </div>
+    {isOpen && menuPosition && createPortal(
+      <div ref={menu} className="picker-options unified-picker-options" id={id + '-options'}
+        style={menuPosition} role="listbox" aria-label={label + ' options'} aria-multiselectable={multiple || undefined}>
+        {loading ? <div className="picker-info" role="status">Loading options…</div> :
+          error ? <div className="picker-info" role="alert">{error}</div> :
+          matches.length ? matches.map((option, index) => <div key={option.key}
+            id={id + '-option-' + index} data-option-index={index} role="option"
+            aria-selected={selected.some(item => item.key === option.key)}
+            className={'picker-option' + (active === index ? ' active' : '')}
+            onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>
+            <strong>{option.label}</strong>{option.detail && <span>{option.detail}</span>}
+          </div>) : <div className="picker-info">{emptyMessage}</div>}
+      </div>, document.body)}
+  </div>;
+}
+
 function PeoplePicker({ label, multiple = false, value, onChange, token }: { label: string; multiple?: boolean; value: Person[]; onChange: (people: Person[]) => void; token: () => Promise<string> }) {
   const [query, setQuery] = useState('');
-  const [open, setOpen] = useState(false);
   const [results, setResults] = useState<Person[]>([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
-  const [active, setActive] = useState(0);
-  const root = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLInputElement>(null);
-  const listId = useRef('people-results-' + Math.random().toString(36).slice(2)).current;
+  const [resultQuery, setResultQuery] = useState('');
   useEffect(() => {
-    if (!open) return;
-    const closeOutside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', closeOutside);
-    return () => document.removeEventListener('pointerdown', closeOutside);
-  }, [open]);
-  useEffect(() => {
-    if (!open || query.trim().length < 2) { setResults([]); setLoading(false); return; }
+    setResults([]); setMessage(''); setLoading(false); setResultQuery('');
+    if (query.trim().length < 2) return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       setLoading(true);
@@ -159,66 +309,29 @@ function PeoplePicker({ label, multiple = false, value, onChange, token }: { lab
         const response = await fetch('/api/people?search=' + encodeURIComponent(query), {
           headers: { Authorization: 'Bearer ' + access }, signal: controller.signal
         });
-        if (!response.ok) {
-          if (response.status === 501)
-            throw new Error('The running API is outdated. Stop the old backend, pull the latest feature branch, and restart the API on port 5000.');
-          throw new Error('Employee search unavailable (HTTP ' + response.status + ').');
-        }
-        setResults(await response.json() as Person[]);
-        setMessage('');
+        if (!response.ok) throw new Error('Employee search unavailable (HTTP ' + response.status + ').');
+        const people = await response.json() as Person[];
+        if (!controller.signal.aborted) { setResults(people); setResultQuery(query); }
       } catch (error) {
-        if (!controller.signal.aborted) { setResults([]); setMessage(error instanceof Error ? error.message : 'Employee search failed'); }
+        if (!controller.signal.aborted) { setMessage(error instanceof Error ? error.message : 'Employee search failed'); setResultQuery(query); }
       } finally { if (!controller.signal.aborted) setLoading(false); }
     }, 300);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [open, query]);
-  const matches = results.filter(person => !value.some(existing =>
+  }, [query]);
+  const option = (person: Person): PickerOption<Person> => ({
+    key: person.number || person.email.toLowerCase() || String(person.id),
+    label: person.displayName, detail: person.email, value: person
+  });
+  const matches = results.filter(person => !multiple || !value.some(existing =>
     (existing.number && person.number && existing.number === person.number) ||
     (existing.email && person.email && existing.email.toLowerCase() === person.email.toLowerCase()) ||
     (existing.id > 0 && existing.id === person.id)));
-  const choose = (person: Person) => {
-    onChange(multiple ? [...value, person] : [person]);
-    setQuery(''); setOpen(false);
-  };
-  const remove = (person: Person) => onChange(value.filter(p => p !== person));
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Escape') { setOpen(false); return; }
-    if (event.key === 'ArrowDown') { event.preventDefault(); setOpen(true); setActive(index => Math.min(index + 1, matches.length - 1)); }
-    if (event.key === 'ArrowUp') { event.preventDefault(); setActive(index => Math.max(index - 1, 0)); }
-    if (event.key === 'Enter' && open && matches[active]) { event.preventDefault(); choose(matches[active]); }
-    if (event.key === 'Backspace' && !query && value.length) remove(value[value.length - 1]);
-  };
-  return <div className="field people-combo" ref={root}>
-    <label>{label}</label>
-    <div className="picker-control" onClick={() => { input.current?.focus(); setOpen(true); }}>
-      {value.map((person, index) =>
-        <span className="picker-chip" key={person.number || person.email || String(person.id) + '-' + index}>
-          <span>{person.displayName}</span>
-          <button className="picker-chip-remove" type="button" aria-label={'Remove ' + person.displayName}
-            onClick={event => { event.stopPropagation(); remove(person); }}>×</button>
-        </span>)}
-      <input ref={input} value={query} type="text" role="combobox"
-        aria-expanded={open} aria-controls={listId} aria-autocomplete="list"
-        aria-activedescendant={open && matches[active] ? listId + '-' + active : undefined}
-        placeholder={value.length ? 'Search another person' : 'Search employees by name or email'}
-        onFocus={() => setOpen(true)} onChange={event => { setQuery(event.target.value); setOpen(true); setActive(0); }}
-        onKeyDown={onKeyDown} autoComplete="off" />
-      <button type="button" className="picker-chevron" aria-label={'Show ' + label + ' options'}
-        onClick={event => { event.stopPropagation(); setOpen(!open); input.current?.focus(); }}>▾</button>
-    </div>
-    {open && <div className="picker-options" role="listbox" id={listId}>
-      {loading ? <div className="picker-info">Searching employees…</div>
-        : message ? <div className="picker-info" role="alert">{message}</div>
-        : query.trim().length < 2 ? <div className="picker-info">Type at least 2 characters to find employees.</div>
-        : matches.length ? matches.map((person, index) =>
-          <div role="option" id={listId + '-' + index} aria-selected={false}
-            key={person.number || person.email} className={'picker-option' + (active === index ? ' active' : '')}
-            onMouseDown={event => event.preventDefault()} onClick={() => choose(person)}>
-            <strong>{person.displayName}</strong><span>{person.email}</span>
-          </div>)
-        : <div className="picker-info">No matching active employees</div>}
-    </div>}
-  </div>;
+  return <Picker label={label} multiple={multiple} selected={value.map(option)}
+    options={resultQuery === query ? matches.map(option) : []} onChange={onChange}
+    query={query} onQuery={setQuery} remote loading={query.trim().length >= 2 && (loading || resultQuery !== query)}
+    error={resultQuery === query ? message : ''}
+    placeholder="Search employees by name or email" searchPlaceholder="Search another person"
+    emptyMessage={query.trim().length < 2 ? 'Type at least 2 characters to find employees.' : 'No matching active employees'}/>;
 }
 type PhaseFile = { id: string; name: string; size: number; url: string };
 type StagedAttachment = { id: string; file: File };
@@ -391,113 +504,21 @@ function ReadOnlyPhaseAttachments({ packetId, phaseId, token, onCount }: {
   </div>;
 }
 
-function CatalogCombo({ label, value, options, onChange, disabled = false }: {
-  label: string; value: string; options: string[]; onChange: (value: string) => void; disabled?: boolean;
+type CatalogOption = string | { value: string; label: string };
+function CatalogCombo({ label, value, options, onChange, disabled = false, placeholder,
+  loading = false, error = '', clearable = true, emptyMessage, searchPlaceholder }: {
+  label: string; value: string; options: CatalogOption[]; onChange: (value: string) => void;
+  disabled?: boolean; placeholder?: string; loading?: boolean; error?: string; clearable?: boolean;
+  emptyMessage?: string; searchPlaceholder?: string;
 }) {
-  const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState('');
-  const [active, setActive] = useState(0);
-  const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLDivElement>(null);
-  const searchInput = useRef<HTMLInputElement>(null);
-  const id = useId();
-  const filtered = options.filter(option => option.toLowerCase().includes(search.trim().toLowerCase()));
-
-  useEffect(() => {
-    if (!open) return;
-    searchInput.current?.focus();
-    const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
-  }, [open]);
-  useEffect(() => { setActive(0); }, [search, options.length]);
-
-  const openMenu = () => {
-    if (disabled) return;
-    setSearch('');
-    setActive(0);
-    setOpen(true);
-  };
-  const closeMenu = () => {
-    setOpen(false);
-    setSearch('');
-    trigger.current?.focus();
-  };
-  const choose = (option: string) => {
-    onChange(option);
-    closeMenu();
-  };
-  const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Escape') { event.preventDefault(); closeMenu(); }
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      setActive(index => filtered.length ? Math.min(index + 1, filtered.length - 1) : 0);
-    }
-    if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      setActive(index => Math.max(0, index - 1));
-    }
-    if (event.key === 'Enter' && filtered[active]) {
-      event.preventDefault();
-      choose(filtered[active]);
-    }
-  };
-  return <div className="field catalog-combo" ref={root}>
-    <label className="phase-mobile-label" id={id + '-label'}>{label}</label>
-    <div ref={trigger}
-      className={'picker-control catalog-control' + (disabled ? ' catalog-disabled' : '')}
-      role="combobox" tabIndex={disabled ? -1 : 0} aria-disabled={disabled}
-      aria-label={value ? label + ': ' + value : 'Select ' + label}
-      aria-expanded={open && !disabled} aria-haspopup="listbox"
-      aria-controls={id + '-options'}
-      onClick={() => { if (!open) openMenu(); }}
-      onKeyDown={event => {
-        if (event.target !== event.currentTarget || disabled) return;
-        if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
-          event.preventDefault();
-          openMenu();
-        }
-        if (event.key === 'Escape') { event.preventDefault(); closeMenu(); }
-      }}>
-      {value ? <span className="picker-chip catalog-chip" title={value}>
-        <span>{value}</span>
-        <button type="button" className="picker-chip-remove" aria-label={'Clear ' + label}
-          disabled={disabled} onClick={event => {
-            event.stopPropagation();
-            onChange('');
-            openMenu();
-          }}>×</button>
-      </span> : <span className="catalog-placeholder">Select {label}</span>}
-      <button type="button" className="picker-chevron" aria-label={open ? 'Close ' + label + ' options' : 'Open ' + label + ' options'}
-        aria-expanded={open && !disabled} disabled={disabled}
-        onClick={event => {
-          event.stopPropagation();
-          if (open) closeMenu();
-          else openMenu();
-        }}>▾</button>
-    </div>
-    {open && !disabled && <div className="picker-options catalog-options" id={id + '-options'} role="listbox"
-      aria-label={label + ' options'}>
-      <div className="catalog-search-header">
-        <input ref={searchInput} type="search" aria-label={'Search ' + label}
-          placeholder={'Search ' + label + '…'} autoComplete="off"
-          value={search} onChange={event => setSearch(event.target.value)}
-          onKeyDown={onSearchKeyDown}/>
-      </div>
-      {filtered.length ? filtered.map((option, index) =>
-        <div key={option} id={id + '-option-' + index} role="option" title={option}
-          aria-selected={value === option}
-          className={'picker-option catalog-option' + (active === index ? ' active' : '')}
-          onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>
-          {option}
-        </div>)
-        : <div className="picker-info">
-            {options.length ? 'No matching options' : 'No options loaded from SQL. Check the task catalog.'}
-          </div>}
-    </div>}
-  </div>;
+  const items = options.map(option => typeof option === 'string'
+    ? { key: option, label: option, value: option }
+    : { key: option.value, label: option.label, value: option.value });
+  const selected = value ? [items.find(item => item.value === value) ?? { key: value, label: value, value }] : [];
+  return <Picker label={label} selected={selected} options={items} onChange={values => onChange(values[0] ?? '')}
+    placeholder={placeholder ?? 'Select ' + label.replace(/\s*\*$/, '').toLowerCase()}
+    searchPlaceholder={searchPlaceholder ?? 'Search another option'} disabled={disabled}
+    loading={loading} error={error} emptyMessage={emptyMessage} clearable={clearable}/>;
 }
 type ProjectOption = { projectNumber: string; projectName: string };
 const projectNumberName = (project: ProjectOption) => [project.projectNumber, project.projectName].filter(Boolean).join(' — ');
@@ -512,62 +533,14 @@ type ProjectComboProps = {
   onSelect: (value: ProjectOption | null) => void;
 };
 function ProjectCombo({ selected, query, options, loading, error, onQuery, onSelect }: ProjectComboProps) {
-  const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(0);
-  const root = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
-  }, [open]);
-  useEffect(() => { setActive(0); }, [options]);
-  const choose = (project: ProjectOption) => {
-    onSelect(project);
-    onQuery('');
-    setOpen(false);
-  };
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Escape') { setOpen(false); return; }
-    if (event.key === 'ArrowDown') { event.preventDefault(); setOpen(true); setActive(index => Math.min(index + 1, options.length - 1)); }
-    if (event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); setActive(index => Math.max(index - 1, 0)); }
-    if (event.key === 'Enter' && open && options[active]) { event.preventDefault(); choose(options[active]); }
-    if (event.key === 'Backspace' && !query && selected) { onSelect(null); onQuery(''); }
-  };
-  return <div className="field project-combo" ref={root}>
-    <label htmlFor="project-combo-input">Project *</label>
-    <div className="picker-control" onClick={() => { input.current?.focus(); setOpen(true); }}>
-      {selected && <span className="picker-chip project-selected-chip">
-        <span>{projectNumberName(selected)}</span>
-        <button className="picker-chip-remove" type="button" aria-label="Clear selected project"
-          onClick={event => { event.stopPropagation(); onSelect(null); onQuery(''); setOpen(true); input.current?.focus(); }}>×</button>
-      </span>}
-      <input id="project-combo-input" ref={input} type="text" role="combobox"
-        aria-autocomplete="list" aria-expanded={open} aria-controls="project-combo-results"
-        aria-activedescendant={open && options[active] ? 'project-option-' + active : undefined}
-        autoComplete="off" placeholder={selected ? 'Search another project' : 'Search active project number or name'}
-        value={query} onFocus={() => setOpen(true)}
-        onChange={event => { onQuery(event.target.value); setOpen(true); }}
-        onKeyDown={onKeyDown}/>
-      <button type="button" className="picker-chevron" aria-label="Show project options"
-        onClick={event => { event.stopPropagation(); setOpen(!open); input.current?.focus(); }}>▾</button>
-    </div>
-    {open && <div className="picker-options" id="project-combo-results" role="listbox">
-      {loading ? <div className="picker-info">Searching projects…</div>
-        : error ? <div className="picker-info" role="alert">{error}</div>
-        : options.length ? options.map((item, index) =>
-          <div role="option" id={'project-option-' + index} aria-selected={selected?.projectNumber === item.projectNumber}
-            className={'picker-option' + (active === index ? ' active' : '')}
-            key={item.projectNumber} onMouseDown={event => event.preventDefault()}
-            onClick={() => choose(item)}>
-            <strong>{projectNumberName(item)}</strong>
-          </div>)
-        : <div className="picker-info">No matching active projects</div>}
-    </div>}
-  </div>;
+  const option = (project: ProjectOption): PickerOption<ProjectOption> => ({
+    key: project.projectNumber, label: projectNumberName(project), value: project
+  });
+  return <Picker label="Project *" selected={selected ? [option(selected)] : []}
+    options={options.map(option)} onChange={values => onSelect(values[0] ?? null)}
+    query={query} onQuery={onQuery} remote loading={loading} error={error}
+    placeholder="Search active project number or name" searchPlaceholder="Search another project"
+    emptyMessage="No matching active projects"/>;
 }
 
 export default function App() {
