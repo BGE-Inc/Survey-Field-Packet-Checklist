@@ -382,6 +382,34 @@ function StagedAttachmentLink({ file }: { file: File }) {
   </a>;
 }
 
+// A modal is reserved for save operations: it prevents interaction with the
+// form (including portaled dropdowns) while the existing save pipeline runs.
+function SaveOperationOverlay({ progress }: { progress: string }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const titleId = useId();
+  const progressId = useId();
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element) return;
+    element.showModal();
+    heading.current?.focus();
+    return () => { if (element.open) element.close(); };
+  }, []);
+  return <dialog ref={dialog} className="save-operation-dialog"
+    aria-labelledby={titleId} aria-describedby={progressId}
+    onCancel={event => event.preventDefault()}>
+    <div className="save-operation-content">
+      <span className="attachment-loading-spinner save-operation-spinner" aria-hidden="true"/>
+      <h2 id={titleId} ref={heading} tabIndex={-1}>Processing checklist</h2>
+      <p id={progressId} className="save-operation-progress" role="status" aria-live="polite" aria-atomic="true">
+        {progress || 'Saving checklist…'}
+      </p>
+      <p className="save-operation-hint">Please do not close or refresh this page.</p>
+    </div>
+  </dialog>;
+}
+
 function AttachmentLoading() {
   return <div className="attachment-loading" role="status" aria-live="polite">
     <span className="attachment-loading-spinner" aria-hidden="true"/>
@@ -1252,7 +1280,7 @@ export default function App() {
       newlyCreatedPayload.current = null;
       setDraft(null);
       setSelected(null);
-      setSaveProgress('');
+      setSaveProgress('Refreshing the checklist list…');
       await refresh();
       setApprovalNoticeWarning(handoffWarning);
       setApprovalNotice(handoffNotice);
@@ -1634,5 +1662,6 @@ export default function App() {
         </>}
       </>}
     </main>
+    {saving && <SaveOperationOverlay progress={saveProgress}/>}
   </>;
 }
