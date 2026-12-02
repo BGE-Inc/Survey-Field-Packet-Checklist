@@ -661,6 +661,10 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [approvalNotice, approvalNoticeWarning]);
   const [initialDraft, setInitialDraft] = useState<{ packet: Packet; projectMode: 'existing' | 'new' } | null>(null);
+  const [resetRevision, setResetRevision] = useState(0);
+  // A partial save can already have persisted SQL or files. Never restore
+  // an older local snapshot in that case; finish the save or reopen first.
+  const [partialSave, setPartialSave] = useState(false);
   const projectsByMode = useRef({ existing: { jobNumbers: '', jobNames: '' }, new: { jobNumbers: '', jobNames: '' } });
   const [resolvingSavedProject, setResolvingSavedProject] = useState(false);
   const saveLock = useRef(false);
@@ -675,6 +679,8 @@ export default function App() {
       editableChecklistSnapshot(initialDraft.packet, Boolean(initialDraft.packet.secondaryApprover), initialDraft.projectMode)) ||
     Object.values(stagedAttachments).some(files => files.length) ||
     Object.values(queuedFileDeletes).some(files => files.length)));
+  const canResetChanges = Boolean(draft?.id && draft.status.trim().toLowerCase() === 'pending changes' &&
+    initialDraft?.packet.id === draft.id && dirty && !partialSave);
   const phaseProjectNumber = draft && projectMode === 'existing' && !resolvingSavedProject ? draft.jobNumbers : '';
   const phaseCatalog = projectMode === 'new' ? NEW_PROJECT_PHASES :
     projectPhaseCatalog && projectPhaseCatalog.project === phaseProjectNumber ? projectPhaseCatalog.phases : [];
@@ -1010,6 +1016,7 @@ export default function App() {
       phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, tasks: p.tasks.filter(t => t.id !== taskId) } : p)
     } : null);
   const edit = (packet: Packet) => {
+    setPartialSave(false);
     setSavedDetailsNeedRefresh(false);
     setApprovalNotice('');
     setCollapsedPhaseIds(packet.phases.slice(1).map(phase => phase.phaseId));
@@ -1031,6 +1038,34 @@ export default function App() {
     setProjectMode(packet.id ? 'new' : 'existing');
     setProjectModeTouched(false);
     setError('');
+  };
+  const resetChanges = () => {
+    if (!canResetChanges || !initialDraft || saving || saveLock.current || resolvingSavedProject) return;
+    if (!window.confirm('Reset all unsaved changes and restore the last saved checklist? Any files queued for upload will be discarded, and pending file removals will be undone.')) return;
+    const packet = structuredClone(initialDraft.packet);
+    const mode = initialDraft.projectMode;
+    setDraft(packet);
+    setProjectMode(mode);
+    setProjectModeTouched(true);
+    setResolvingSavedProject(false);
+    projectsByMode.current = {
+      existing: { jobNumbers: '', jobNames: '' },
+      new: { jobNumbers: '', jobNames: '' },
+      [mode]: { jobNumbers: packet.jobNumbers, jobNames: packet.jobNames }
+    };
+    setDifferentApprover(Boolean(packet.secondaryApprover));
+    setProjectQuery('');
+    setProjectOptions([]);
+    setProjectLookupError('');
+    setProjectLookupLoading(false);
+    setStagedAttachments({});
+    setQueuedFileDeletes({});
+    setAttachmentCounts({});
+    setCollapsedPhaseIds(packet.phases.slice(1).map(phase => phase.phaseId));
+    setValidationAttempted(false);
+    setValidationFocus(null);
+    setError('');
+    setResetRevision(value => value + 1);
   };
   const queueFiles = (phaseId: number, incoming: StagedAttachment[]) => {
     setStagedAttachments(current => ({ ...current, [phaseId]: [...(current[phaseId] ?? []), ...incoming] }));
@@ -1283,6 +1318,7 @@ export default function App() {
       } else {
         handoffNotice = 'Checklist #' + savedChecklistId + ' was updated and remains Pending Changes. No approval was sent.';
       }
+      setPartialSave(false);
       // The save and attachment operations have completed. Refresh this record,
       // not the gallery, and never report a read-back failure as a failed save.
       setStagedAttachments({});
@@ -1339,7 +1375,10 @@ export default function App() {
       setApprovalNoticeWarning(handoffWarning);
       setApprovalNotice(handoffNotice);
     } catch (e) {
-      if (checklistSaved) setAttachmentsRevision(value => value + 1);
+      if (checklistSaved) {
+        setPartialSave(true);
+        setAttachmentsRevision(value => value + 1);
+      }
       const message = e instanceof Error ? e.message : 'Unknown save error.';
       setError(checklistSaved
         ? 'Checklist #' + savedChecklistId +
@@ -1377,7 +1416,7 @@ export default function App() {
 
         {draft ? <>
           <div className="toolbar editor-heading"><button type="button" disabled={saving} onClick={() => { if (dirty && !window.confirm('You have unsaved changes. Discard them and return to the checklist list?')) return; openRequest.current++; newlyCreatedChecklistId.current = null; newlyCreatedPayload.current = null; setDraft(null); setSelected(null); setDetailLoaded(false); setSavedDetailsNeedRefresh(false); setStagedAttachments({}); setQueuedFileDeletes({}); setError(''); }}>← Back to checklists</button><h1>{draft.id ? 'Checklist #' + draft.id : 'New Field Packet Checklist'}</h1>{draft.id > 0 && <StatusBadge status={draft.status}/>}</div>
-          <div className="form">
+          <div className="form" key={resetRevision}>
             <section className="panel general-info-panel" inert={saving}>
               <h2>General Information</h2>
               <div className="general-info-scroll" role="region" aria-label="General information fields" tabIndex={0}>
@@ -1580,10 +1619,13 @@ export default function App() {
                 <span>{draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save your changes without submitting, or save and send the checklist back to the approver.' : 'Save the checklist, phases and attachments, then send it for approval.'}</span>
                 {selected?.id === draft.id && selected.phases.some(phase => !draft.phases.some(current => current.phaseId === phase.phaseId)) &&
                   <span className="phase-deletion-notice">Removed phases and their saved attachments will be deleted when you save or resubmit.</span>}
+                {partialSave && <span className="phase-deletion-notice">Some changes were already saved. Finish the save or reopen the checklist before resetting changes.</span>}
                 {saveProgress && <span className="checklist-form-progress" role="status">{saveProgress}</span>}
                 {error && <span className="checklist-form-footer-error" role="alert">{error}</span>}
               </div>
               <div className="checklist-footer-actions">
+                {canResetChanges && <button type="button" className="checklist-save-secondary checklist-reset-button"
+                  disabled={saving || resolvingSavedProject} onClick={resetChanges}>Reset Changes</button>}
                 {draft.id > 0 && draft.status.trim().toLowerCase() === 'pending changes' && <button type="button" className="checklist-save-secondary" disabled={saving || resolvingSavedProject} onClick={() => void save(false)}>Save Changes Only</button>}
               <button type="button" className="checklist-save-button" disabled={saving || resolvingSavedProject}
                 onClick={() => void save()}>{saving ? 'Processing…' : draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save & Resubmit for Approval' : 'Save & Submit for Approval'}</button>
