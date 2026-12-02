@@ -176,6 +176,7 @@ button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
   height:calc(100dvh - 58px);
   min-height:0;
   width:100%;
+  max-width:1920px;
   display:flex;
   flex-direction:column;
   overflow:hidden;
@@ -185,6 +186,9 @@ button.phase-file-action:not(.item):hover{background:#f1e5f1;color:#562052}
 .page-home .home-filter-panel{flex:0 0 auto}
 .page-home .home-filter-panel{margin-top:18px}
 .page-home .home-gallery{
+  /* The gallery scrolls, but its children must never shrink to fit it. */
+  display:flex;
+  flex-direction:column;
   flex:1 1 auto;
   min-height:0;
   margin:18px 0 16px;
@@ -1056,18 +1060,25 @@ button.survey-type-remove:not(.item):hover{background:#e9e0ed;color:#742774}
 .home-mine-filter{display:inline-flex;align-items:center;gap:8px;color:#323130;font-size:13px;font-weight:600;cursor:pointer}
 .home-mine-filter input[type="checkbox"]{width:17px;height:17px;margin:0;accent-color:#742774}
 .home-mine-filter:has(input:disabled){opacity:.65;cursor:default}
-.checklist-gallery .checklist-row{padding:14px 22px;align-items:start;gap:16px}
+.checklist-gallery .checklist-row{
+  flex:0 0 auto;
+  height:auto;
+  min-height:116px;
+  padding:14px 22px;
+  align-items:start;
+  gap:16px;
+}
 .checklist-row-icon{margin-top:2px}
 .checklist-row-details{gap:5px}
 .checklist-row-title{white-space:normal;overflow-wrap:anywhere}
 .checklist-row-summary{
-  display:grid;grid-template-columns:repeat(2,minmax(0,1.2fr)) minmax(0,1.2fr) minmax(46px,.5fr) minmax(0,1fr);
-  gap:10px 16px;margin-top:8px;min-width:0
+  display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr) minmax(0,1.2fr) minmax(52px,.45fr) minmax(0,1fr);
+  gap:10px 20px;margin-top:8px;min-width:0
 }
 .checklist-summary-field{display:flex;flex-direction:column;gap:3px;min-width:0}
-.checklist-summary-field > span{font-size:11px;color:#6b666d;font-weight:400;line-height:1.35}
-.checklist-summary-field > strong{font-size:13px;color:#323130;font-weight:500;line-height:1.4;overflow-wrap:anywhere}
-.checklist-row-end{align-self:stretch;justify-content:space-between}
+.checklist-summary-field > span{font-size:12px;color:#6b666d;font-weight:400;line-height:1.35}
+.checklist-summary-field > strong{font-size:13px;color:#323130;font-weight:600;line-height:1.4;overflow-wrap:anywhere}
+.checklist-row-end{align-self:stretch;justify-content:space-between;padding-bottom:2px}
 @media(max-width:1050px){.checklist-row-summary{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:700px){
   .checklist-gallery .checklist-row{padding:14px;gap:10px 12px}
