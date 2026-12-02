@@ -29,11 +29,16 @@ function formatPhaseDate(value: string) {
 }
 
 type ValidationIssue = { key: string; message: string; phaseId?: number };
-function validateChecklist(draft: Packet, regions: { code: string }[], differentApprover: boolean): ValidationIssue[] {
+function validateChecklist(draft: Packet, regions: { code: string }[], differentApprover: boolean, projectMode: 'existing' | 'new'): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const add = (key: string, message: string, phaseId?: number) => issues.push({ key, message, phaseId });
-  if (!draft.jobNames.trim() || draft.jobNames.length > 255) add('job-name', 'Enter a job name (up to 255 characters).');
-  if (!draft.jobNumbers.trim() || draft.jobNumbers.length > 50) add('project-number', 'Enter or select a project number (up to 50 characters).');
+  if (projectMode === 'existing') {
+    if (!draft.jobNumbers.trim() || draft.jobNumbers.length > 50 || !draft.jobNames.trim() || draft.jobNames.length > 255)
+      add('project-number', 'Select a valid existing project with a project number and name.');
+  } else {
+    if (!draft.jobNames.trim() || draft.jobNames.length > 255) add('job-name', 'Enter a job name (up to 255 characters).');
+    if (!draft.jobNumbers.trim() || draft.jobNumbers.length > 50) add('project-number', 'Enter a project number (up to 50 characters).');
+  }
   if (!regions.some(region => region.code === draft.region)) add('region', 'Select a valid region.');
   if (!draft.projectManager) add('manager', 'Select a project manager.');
   if (differentApprover && !draft.secondaryApprover) add('approver', 'Select an approver.');
@@ -443,15 +448,16 @@ function CatalogCombo({ label, value, options, onChange, disabled = false }: {
   </div>;
 }
 type ProjectOption = { projectNumber: string; projectName: string };
+const projectNumberName = (project: ProjectOption) => [project.projectNumber, project.projectName].filter(Boolean).join(' — ');
 
 type ProjectComboProps = {
-  selected: string;
+  selected: ProjectOption | null;
   query: string;
   options: ProjectOption[];
   loading: boolean;
   error: string;
   onQuery: (value: string) => void;
-  onSelect: (value: string) => void;
+  onSelect: (value: ProjectOption | null) => void;
 };
 function ProjectCombo({ selected, query, options, loading, error, onQuery, onSelect }: ProjectComboProps) {
   const [open, setOpen] = useState(false);
@@ -468,7 +474,7 @@ function ProjectCombo({ selected, query, options, loading, error, onQuery, onSel
   }, [open]);
   useEffect(() => { setActive(0); }, [options]);
   const choose = (project: ProjectOption) => {
-    onSelect(project.projectNumber);
+    onSelect(project);
     onQuery('');
     setOpen(false);
   };
@@ -477,15 +483,15 @@ function ProjectCombo({ selected, query, options, loading, error, onQuery, onSel
     if (event.key === 'ArrowDown') { event.preventDefault(); setOpen(true); setActive(index => Math.min(index + 1, options.length - 1)); }
     if (event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); setActive(index => Math.max(index - 1, 0)); }
     if (event.key === 'Enter' && open && options[active]) { event.preventDefault(); choose(options[active]); }
-    if (event.key === 'Backspace' && !query && selected) { onSelect(''); onQuery(''); }
+    if (event.key === 'Backspace' && !query && selected) { onSelect(null); onQuery(''); }
   };
   return <div className="field project-combo" ref={root}>
-    <label htmlFor="project-combo-input">Project Number *</label>
+    <label htmlFor="project-combo-input">Project *</label>
     <div className="picker-control" onClick={() => { input.current?.focus(); setOpen(true); }}>
-      {selected && <span className="picker-chip">
-        <span>{selected}</span>
+      {selected && <span className="picker-chip project-selected-chip">
+        <span>{projectNumberName(selected)}</span>
         <button className="picker-chip-remove" type="button" aria-label="Clear selected project"
-          onClick={event => { event.stopPropagation(); onSelect(''); onQuery(''); setOpen(true); input.current?.focus(); }}>×</button>
+          onClick={event => { event.stopPropagation(); onSelect(null); onQuery(''); setOpen(true); input.current?.focus(); }}>×</button>
       </span>}
       <input id="project-combo-input" ref={input} type="text" role="combobox"
         aria-autocomplete="list" aria-expanded={open} aria-controls="project-combo-results"
@@ -501,11 +507,11 @@ function ProjectCombo({ selected, query, options, loading, error, onQuery, onSel
       {loading ? <div className="picker-info">Searching projects…</div>
         : error ? <div className="picker-info" role="alert">{error}</div>
         : options.length ? options.map((item, index) =>
-          <div role="option" id={'project-option-' + index} aria-selected={selected === item.projectNumber}
+          <div role="option" id={'project-option-' + index} aria-selected={selected?.projectNumber === item.projectNumber}
             className={'picker-option' + (active === index ? ' active' : '')}
             key={item.projectNumber} onMouseDown={event => event.preventDefault()}
             onClick={() => choose(item)}>
-            <strong>{item.projectNumber}</strong><span>{item.projectName}</span>
+            <strong>{projectNumberName(item)}</strong>
           </div>)
         : <div className="picker-info">No matching active projects</div>}
     </div>}
@@ -553,7 +559,8 @@ export default function App() {
   const [error, setError] = useState('');
   const [approvalNotice, setApprovalNotice] = useState('');
   const initialDraft = useRef<string>('');
-  const projectNumbersByMode = useRef({ existing: '', new: '' });
+  const projectsByMode = useRef({ existing: { jobNumbers: '', jobNames: '' }, new: { jobNumbers: '', jobNames: '' } });
+  const [resolvingSavedProject, setResolvingSavedProject] = useState(false);
   const saveLock = useRef(false);
   const [validationAttempted, setValidationAttempted] = useState(false);
   const [validationFocus, setValidationFocus] = useState<{ key: string } | null>(null);
@@ -565,7 +572,7 @@ export default function App() {
     differentApprover !== Boolean(draft.secondaryApprover) ||
     Object.values(stagedAttachments).some(files => files.length) ||
     Object.values(queuedFileDeletes).some(files => files.length)));
-  const validationIssues = draft && validationAttempted ? validateChecklist(draft, regionOptions, differentApprover) : [];
+  const validationIssues = draft && validationAttempted ? validateChecklist(draft, regionOptions, differentApprover, projectMode) : [];
   const fieldIssue = (key: string) => validationIssues.find(issue => issue.key === key)?.message;
   const fieldValidation = (key: string) => ({ 'data-validation-key': key, 'data-invalid': Boolean(fieldIssue(key)), 'aria-invalid': Boolean(fieldIssue(key)) || undefined, 'data-validation-message': fieldIssue(key) });
   useEffect(() => {
@@ -699,6 +706,7 @@ export default function App() {
     if (!draft?.id || !draft.jobNumbers || projectModeTouched || !account) return;
     const controller = new AbortController();
     const number = draft.jobNumbers;
+    const savedName = draft.jobNames;
     void (async () => {
       try {
         const token = await accessToken();
@@ -708,13 +716,17 @@ export default function App() {
         if (!response.ok) return;
         const options = await response.json() as ProjectOption[];
         if (controller.signal.aborted) return;
-        if (options.some(option => option.projectNumber === number)) {
-          projectNumbersByMode.current = { existing: number, new: '' };
+        const match = options.find(option => option.projectNumber === number);
+        if (match) {
+          const project = { jobNumbers: match.projectNumber, jobNames: match.projectName };
+          projectsByMode.current = { existing: project, new: { jobNumbers: '', jobNames: '' } };
+          setDraft(current => current && current.jobNumbers === number ? { ...current, ...project } : current);
           setProjectMode('existing');
         } else {
-          projectNumbersByMode.current = { existing: '', new: number };
+          projectsByMode.current = { existing: { jobNumbers: '', jobNames: '' }, new: { jobNumbers: number, jobNames: savedName } };
         }
-      } catch { /* Preserve the saved number even when lookup is unavailable. */ }
+      } catch { /* Preserve saved values when the catalog is unavailable. */ }
+      finally { if (!controller.signal.aborted) setResolvingSavedProject(false); }
     })();
     return () => controller.abort();
   }, [draft?.id, draft?.jobNumbers, projectModeTouched, account?.homeAccountId]);
@@ -811,7 +823,8 @@ export default function App() {
     setSaveProgress('');
     setDifferentApprover(Boolean(packet.secondaryApprover));
     initialDraft.current = JSON.stringify(packet);
-    projectNumbersByMode.current = { existing: packet.jobNumbers, new: packet.jobNumbers };
+    projectsByMode.current = { existing: { jobNumbers: '', jobNames: '' }, new: { jobNumbers: packet.jobNumbers, jobNames: packet.jobNames } };
+    setResolvingSavedProject(Boolean(packet.id && packet.jobNumbers));
     setValidationAttempted(false);
     setValidationFocus(null);
     setAttachmentCounts({});
@@ -864,27 +877,34 @@ export default function App() {
   };
   const switchProjectMode = (mode: 'existing' | 'new') => {
     if (!draft || mode === projectMode) return;
-    projectNumbersByMode.current[projectMode] = draft.jobNumbers;
+    projectsByMode.current[projectMode] = { jobNumbers: draft.jobNumbers, jobNames: draft.jobNames };
+    setResolvingSavedProject(false);
     setProjectMode(mode);
     setProjectModeTouched(true);
     setProjectQuery('');
     setProjectOptions([]);
     setProjectLookupError('');
     setProjectLookupLoading(false);
-    updateDraft({ jobNumbers: projectNumbersByMode.current[mode] });
+    updateDraft(projectsByMode.current[mode]);
   };
-  const changeProjectNumber = (number: string) => {
+  const chooseExistingProject = (project: ProjectOption | null) => {
     setProjectModeTouched(true);
-    projectNumbersByMode.current[projectMode] = number;
-    updateDraft({ jobNumbers: number });
+    const values = { jobNumbers: project?.projectNumber ?? '', jobNames: project?.projectName ?? '' };
+    projectsByMode.current.existing = values;
+    updateDraft(values);
+  };
+  const changeNewProject = (changes: Partial<Pick<Packet, 'jobNumbers' | 'jobNames'>>) => {
+    setProjectModeTouched(true);
+    projectsByMode.current.new = { ...projectsByMode.current.new, ...changes };
+    updateDraft(changes);
   };
   const updateDraft = (changes: Partial<Packet>) => setDraft(current => current ? { ...current, ...changes } : null);
   const updatePhase = (phaseId: number, changes: Partial<Phase>) =>
     setDraft(current => current ? { ...current, phases: current.phases.map(p => p.phaseId === phaseId ? { ...p, ...changes } : p) } : null);
   const save = async (submitForApproval = true) => {
-    if (!draft || saving || saveLock.current) return;
+    if (!draft || saving || saveLock.current || resolvingSavedProject) return;
     setValidationAttempted(true);
-    const issues = validateChecklist(draft, regionOptions, differentApprover);
+    const issues = validateChecklist(draft, regionOptions, differentApprover, projectMode);
     if (issues.length) {
       const first = issues[0];
       setError(first.message);
@@ -1105,23 +1125,33 @@ export default function App() {
                 <h3 id="approver-feedback-heading">Approver Comments</h3>
                 <p>{draft.approverComments?.trim() || 'No comments provided by the approver.'}</p>
               </section>}
-              <label className="field" {...fieldValidation("job-name")}>Job Name *<input value={draft.jobNames} onChange={e => updateDraft({ jobNames: e.target.value })}/></label>
-              <fieldset className="project-mode">
+              <fieldset className="project-mode" disabled={resolvingSavedProject}>
                 <legend>Project *</legend>
                 <div className="project-mode-options">
-                  <label><input type="radio" name="projectMode" checked={projectMode === 'existing'} onChange={() => switchProjectMode('existing')} /> Existing Project</label>
-                  <label><input type="radio" name="projectMode" checked={projectMode === 'new'} onChange={() => switchProjectMode('new')} /> New Project</label>
+                  <div className="project-mode-choice">
+                    <label><input type="radio" name="projectMode" checked={projectMode === 'existing'} onChange={() => switchProjectMode('existing')} aria-describedby="existing-project-help"/> Existing Project</label>
+                    <span id="existing-project-help">Project exists in Vantagepoint and LucidLink.</span>
+                  </div>
+                  <div className="project-mode-choice">
+                    <label><input type="radio" name="projectMode" checked={projectMode === 'new'} onChange={() => switchProjectMode('new')} aria-describedby="new-project-help"/> New Project</label>
+                    <span id="new-project-help">Project does not exist in Vantagepoint or LucidLink.</span>
+                  </div>
                 </div>
               </fieldset>
               <div className="general-project-region-row">
-                <div {...fieldValidation('project-number')}>
-                {projectMode === 'existing'
-                  ? <ProjectCombo selected={draft.jobNumbers} query={projectQuery} options={projectOptions}
-                      loading={projectLookupLoading} error={projectLookupError}
-                      onQuery={setProjectQuery} onSelect={changeProjectNumber}/>
-                  : <label className="field">Project Number *<input value={draft.jobNumbers}
-                      onChange={e => changeProjectNumber(e.target.value)} placeholder="Enter project number"/></label>}
-                </div>
+                {resolvingSavedProject ? <p className="muted" role="status">Checking the saved project…</p> :
+                  projectMode === 'existing'
+                    ? <div {...fieldValidation('project-number')}>
+                        <ProjectCombo selected={draft.jobNumbers ? { projectNumber: draft.jobNumbers, projectName: draft.jobNames } : null}
+                          query={projectQuery} options={projectOptions} loading={projectLookupLoading} error={projectLookupError}
+                          onQuery={setProjectQuery} onSelect={chooseExistingProject}/>
+                      </div>
+                    : <>
+                        <label className="field" {...fieldValidation("job-name")}>Job Name *<input value={draft.jobNames}
+                          onChange={e => changeNewProject({ jobNames: e.target.value })} placeholder="Enter job name"/></label>
+                        <label className="field" {...fieldValidation('project-number')}>Project Number *<input value={draft.jobNumbers}
+                          onChange={e => changeNewProject({ jobNumbers: e.target.value })} placeholder="Enter project number"/></label>
+                      </>}
                 <div className="field region-field" {...fieldValidation('region')}>
                   <label htmlFor="field-packet-region">Region *</label>
                   <div className="region-select-control">
@@ -1281,8 +1311,8 @@ export default function App() {
                 {error && <span className="checklist-form-footer-error" role="alert">{error}</span>}
               </div>
               <div className="checklist-footer-actions">
-                {draft.id > 0 && draft.status.trim().toLowerCase() === 'pending changes' && <button type="button" className="checklist-save-secondary" disabled={saving} onClick={() => void save(false)}>Save Changes Only</button>}
-              <button type="button" className="checklist-save-button" disabled={saving}
+                {draft.id > 0 && draft.status.trim().toLowerCase() === 'pending changes' && <button type="button" className="checklist-save-secondary" disabled={saving || resolvingSavedProject} onClick={() => void save(false)}>Save Changes Only</button>}
+              <button type="button" className="checklist-save-button" disabled={saving || resolvingSavedProject}
                 onClick={() => void save()}>{saving ? 'Processing…' : draft.id && draft.status.trim().toLowerCase() === 'pending changes' ? 'Save & Resubmit for Approval' : 'Save & Submit for Approval'}</button>
               </div>
             </footer>
