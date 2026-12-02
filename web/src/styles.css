@@ -776,237 +776,6 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
 }
 
 
-/* Checklist detail page: display saved phases using the same design language
-   as the editor, rather than the legacy, tightly packed read-only table. */
-.packet-detail{align-items:stretch}
-.packet-detail .detail-phase-panel{
-  display:flex;
-  flex-direction:column;
-  height:auto;
-  min-height:0;
-  max-height:calc(100dvh - 190px);
-  overflow:hidden;
-  gap:12px;
-  background:#fff;
-}
-.packet-detail .detail-phase-heading{
-  display:flex;
-  align-items:center;
-  gap:9px;
-  flex:0 0 auto;
-}
-.packet-detail .detail-phase-list{
-  display:flex;
-  flex-direction:column;
-  align-items:stretch;
-  flex:1 1 auto;
-  gap:12px;
-  min-height:0;
-  overflow-x:hidden;
-  overflow-y:auto;
-  padding:12px;
-  border:1px solid #eeebf1;
-  border-radius:10px;
-  background:#f7f6f9;
-  scrollbar-gutter:stable;
-  overscroll-behavior:contain;
-}
-.packet-detail .detail-phase-list:focus-visible{
-  outline:2px solid #742774;
-  outline-offset:-2px;
-}
-.packet-detail .detail-phase-card{
-  display:block;
-  flex:0 0 auto;
-  min-width:0;
-  border:1px solid #e5dfe9;
-  border-radius:9px;
-  background:#fff;
-  overflow:hidden;
-  box-shadow:0 2px 6px #24242408;
-}
-.packet-detail button.detail-phase-summary:not(.item){
-  display:flex;
-  align-items:center;
-  gap:12px;
-  min-width:0;
-  width:100%;
-  min-height:0;
-  padding:13px 14px;
-  cursor:pointer;
-  text-align:left;
-  border:0;
-  border-radius:0;
-  background:#fcfafc;
-  color:#29202d;
-  font:inherit;
-}
-.packet-detail button.detail-phase-summary:not(.item):hover{background:#f6eff7;color:#29202d}
-.packet-detail .detail-phase-summary:focus-visible{
-  outline:2px solid #742774;
-  outline-offset:-2px;
-}
-.packet-detail .detail-phase-card.is-expanded .detail-phase-summary{
-  border-bottom:1px solid #eee8f0;
-}
-.packet-detail .detail-phase-summary-text{
-  display:flex;
-  flex-direction:column;
-  gap:4px;
-  flex:1;
-  min-width:0;
-}
-.packet-detail .detail-phase-summary-text strong{
-  font-size:13px;
-  color:#29202d;
-  overflow-wrap:anywhere;
-}
-.packet-detail .detail-phase-summary-text small{
-  font-size:11px;
-  color:#716b76;
-  font-weight:400;
-  line-height:1.4;
-}
-.packet-detail .detail-phase-chevron{
-  flex:0 0 auto;
-  color:#6f6773;
-  font-size:20px;
-  line-height:1;
-  transition:transform .18s ease;
-}
-.packet-detail .detail-phase-card.is-expanded .detail-phase-chevron{
-  transform:rotate(180deg);
-}
-.packet-detail .detail-phase-body{
-  display:flex;
-  flex-direction:column;
-  gap:12px;
-  padding:14px;
-  min-width:0;
-}
-.packet-detail .detail-phase-section{
-  display:flex;
-  flex-direction:column;
-  gap:10px;
-  min-width:0;
-  padding:12px;
-  border:1px solid #eae8ee;
-  border-radius:8px;
-  background:#f7f7fa;
-}
-.packet-detail .detail-phase-section-heading{
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:12px;
-}
-.packet-detail .detail-phase-section-heading h3{
-  margin:0;
-  color:#34233e;
-  font-size:13px;
-  font-weight:700;
-}
-.packet-detail .detail-phase-section-heading span{
-  color:#77717d;
-  font-size:11px;
-}
-.packet-detail .detail-task-list{
-  display:flex;
-  flex-direction:column;
-  gap:8px;
-}
-.packet-detail .detail-task-item{
-  display:flex;
-  align-items:flex-start;
-  gap:10px;
-  min-width:0;
-  padding:11px 12px;
-  border:1px solid #e8e4eb;
-  border-radius:7px;
-  background:#fff;
-}
-.packet-detail .detail-task-number{
-  display:grid;
-  place-items:center;
-  flex:0 0 auto;
-  width:23px;
-  height:23px;
-  border-radius:6px;
-  background:#f1e4f2;
-  color:#702775;
-  font-size:11px;
-  font-weight:700;
-}
-.packet-detail .detail-task-content{
-  display:flex;
-  flex-direction:column;
-  gap:4px;
-  min-width:0;
-  font-size:12px;
-  line-height:1.5;
-  overflow-wrap:anywhere;
-}
-.packet-detail .detail-task-content strong{
-  color:#332d39;
-  font-size:12px;
-  font-weight:700;
-}
-.packet-detail .detail-task-subtype{color:#55505a}
-.packet-detail .detail-task-note{
-  display:flex;
-  flex-direction:column;
-  gap:3px;
-  margin-top:5px;
-  padding:8px 10px;
-  border-left:3px solid #c6a6ca;
-  background:#faf7fb;
-  color:#48414d;
-  border-radius:0 5px 5px 0;
-}
-.packet-detail .detail-task-note span{
-  font-size:10px;
-  font-weight:700;
-  letter-spacing:.03em;
-  text-transform:uppercase;
-  color:#796b7e;
-}
-.packet-detail .detail-phase-body .phase-readonly-attachments{
-  display:flex;
-  flex-direction:column;
-  align-items:flex-start;
-  gap:8px;
-  min-width:0;
-  padding:12px;
-  border:1px solid #eeebf1;
-  border-radius:8px;
-  background:#faf9fb;
-  font-size:12px;
-}
-.packet-detail .detail-phase-body .phase-readonly-attachments strong{
-  color:#34233e;
-  font-size:13px;
-}
-.packet-detail .detail-phase-body .phase-readonly-attachments a{
-  max-width:100%;
-  overflow-wrap:anywhere;
-}
-.packet-detail .detail-phase-empty{
-  padding:20px;
-  color:#6b6470;
-  font-size:13px;
-  text-align:center;
-}
-@media(max-width:800px){
-  .packet-detail .detail-phase-panel{
-    height:auto;
-    min-height:300px;
-    max-height:65dvh;
-  }
-}
-@media(prefers-reduced-motion:reduce){
-  .packet-detail .detail-phase-chevron{transition:none}
-}
-
 /* Saved checklist notices include approval dispatch status; separate from errors. */
 .approval-notice{
   margin:0 0 12px;
@@ -1066,7 +835,6 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
 .phase-summary-metadata{display:inline-flex;flex-wrap:wrap;align-items:center;gap:2px 0;white-space:normal}
 .phase-summary-metadata > span + span::before{content:"·";margin:0 7px;color:#817985}
 .phase-validation-note{font-weight:600;color:#a4262c}
-.packet-detail .detail-phase-body[hidden]{display:none}
 .page-editor .form [data-invalid="true"]{color:#a4262c}
 .page-editor .form [data-invalid="true"] input:not([type="radio"]):not([type="checkbox"]),
 .page-editor .form [data-invalid="true"] .picker-control,
@@ -1085,3 +853,34 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
 @media(max-width:700px){.page-editor .checklist-footer-actions{width:100%;justify-content:stretch}.page-editor .checklist-footer-actions button{flex:1}}
 
 .page-editor .checklist-form-footer-copy .phase-deletion-notice{color:#835b00;font-weight:600}
+
+/* Read-only checklist uses the same workspace and phase cards as the editor.
+   Values remain selectable text; no disabled dropdowns or edit affordances. */
+.page-editor.page-readonly .form{grid-template-rows:minmax(0,1fr)}
+.page-readonly .readonly-field{min-width:0;gap:5px}
+.page-readonly .readonly-field-label{font-size:12px;font-weight:600;color:#323130}
+.page-readonly .readonly-field-value{
+  display:flex;align-items:center;min-height:35px;width:100%;min-width:0;
+  padding:7px 10px;border:1px solid #ded9e2;border-radius:4px;
+  background:#faf9fb;color:#242424;font-size:13px;font-weight:400;
+  line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;
+}
+.page-readonly .readonly-chips{flex-wrap:wrap;gap:5px;padding:4px 6px}
+.page-readonly .readonly-chip{max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere;padding:3px 8px}
+.page-readonly .readonly-multiline{min-height:68px;align-items:flex-start}
+.page-readonly .readonly-empty-value{color:#746f77}
+.page-editor.page-readonly .form .readonly-task-row{
+  grid-template-columns:minmax(0,.85fr) minmax(0,1.5fr);
+}
+.page-readonly .readonly-task-row .readonly-task-notes{grid-column:1 / -1;min-width:0}
+.page-readonly .readonly-task-row .readonly-field-value{background:#fff}
+.page-readonly .readonly-phase-attachments .phase-attachment-file{width:100%}
+.page-readonly .readonly-phase-attachments .phase-attachment-file .muted{flex:none;white-space:nowrap}
+.page-readonly .readonly-phase-attachments a{text-decoration:underline}
+.page-readonly .checklist-readonly-note{line-height:1.4}
+@media(max-width:1000px),(max-height:620px){
+  .page-editor.page-readonly .form{grid-template-rows:auto}
+}
+@media(max-width:700px){
+  .page-editor.page-readonly .form .readonly-task-row{grid-template-columns:minmax(0,1fr)}
+}
