@@ -401,7 +401,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
     // Compare-and-swap claim: only the original requester can submit or
     // resubmit a rejected checklist. Never reset an ambiguous dispatch.
     // The database marker prevents duplicate requests on concurrent calls.
-    public async Task<string?> BeginApprovalDispatch(int checklistId, Guid dispatchId, CancellationToken ct)
+    public async Task<(string? Region, string EventType)> BeginApprovalDispatch(int checklistId, Guid dispatchId, CancellationToken ct)
     {
         await using var connection = Connection();
         await connection.OpenAsync(ct);
@@ -413,7 +413,8 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 ApprovalDispatchStatus = N'Starting',
                 ApprovalDispatchId = @DispatchId,
                 ApprovalDispatchStartedAtUtc = SYSUTCDATETIME()
-            OUTPUT INSERTED.Region
+            OUTPUT INSERTED.Region,
+                   CASE WHEN DELETED.Status = N'Pending Changes' THEN N'Update' ELSE N'New' END
             WHERE ID = @ID AND CreatedByNumber = @Requester
               AND ((Status = N'Pending Approval' AND ApprovalDispatchStatus = N'NotStarted')
                    OR (Status = N'Pending Changes' AND ApprovalDispatchStatus IN (N'Sent', N'NotStarted')))
@@ -421,12 +422,12 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         command.Parameters.Add("@ID", SqlDbType.Int).Value = checklistId;
         command.Parameters.Add("@Requester", SqlDbType.NVarChar, 50).Value = requesterNumber;
         command.Parameters.Add("@DispatchId", SqlDbType.UniqueIdentifier).Value = dispatchId;
-        var region = await command.ExecuteScalarAsync(ct);
-        if (region is null)
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
             throw new ChecklistNotEditableException(
                 "Approval has already been requested, is being processed, or this checklist " +
                 "is not eligible for submission or resubmission by the signed-in employee.");
-        return region is DBNull ? null : region.ToString();
+        return (DbString(reader, 0), reader.GetString(1));
     }
 
     public async Task CompleteApprovalDispatch(
