@@ -84,9 +84,14 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 var routes = app.MapGroup("/api").RequireAuthorization().RequireScope("access_as_user");
 routes.MapGet("/me", (System.Security.Claims.ClaimsPrincipal user) =>
     Results.Ok(new { name = user.Identity?.Name, authenticated = true }));
-routes.MapGet("/packets", async (SurveySqlStore sql, ILogger<SurveySqlStore> logger, CancellationToken ct) =>
+routes.MapGet("/packets", async (int? page, int? pageSize, string? search, string? createdBy,
+    string? projectNumber, string? status, string? sort, bool? myChecklists,
+    SurveySqlStore sql, ILogger<SurveySqlStore> logger, CancellationToken ct) =>
 {
-    try { return Results.Json(await sql.ReadPackets(ct)); }
+    if (search?.Length > 4000 || createdBy?.Length > 4000 || projectNumber?.Length > 4000 || status?.Length > 4000)
+        return Results.BadRequest(new { error = "Checklist filter text is too long." });
+    try { return Results.Json(await sql.ReadPackets(page ?? 1, pageSize ?? 25,
+        search, createdBy, projectNumber, status, sort, myChecklists ?? false, ct)); }
     catch (SqlException ex)
     {
         logger.LogError(ex, "Survey checklist dashboard SQL query failed");
