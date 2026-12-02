@@ -28,8 +28,13 @@ function formatPhaseDate(value: string) {
     .format(new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))));
 }
 
+// Populate with the approved new-project phase names once supplied.
+const NEW_PROJECT_PHASES: string[] = [];
+const OTHER_PHASE = 'Other';
+const phaseDisplayName = (phase: Phase) => phase.phase === OTHER_PHASE ? phase.phaseOther?.trim() || OTHER_PHASE : phase.phase.trim();
+
 type ValidationIssue = { key: string; message: string; phaseId?: number };
-function validateChecklist(draft: Packet, regions: { code: string }[], differentApprover: boolean, projectMode: 'existing' | 'new', locations: { code: string }[]): ValidationIssue[] {
+function validateChecklist(draft: Packet, regions: { code: string }[], differentApprover: boolean, projectMode: 'existing' | 'new', locations: { code: string }[], availablePhases: string[]): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const add = (key: string, message: string, phaseId?: number) => issues.push({ key, message, phaseId });
   if (projectMode === 'existing') {
@@ -46,7 +51,8 @@ function validateChecklist(draft: Packet, regions: { code: string }[], different
   if (!draft.techs?.length) add('techs', 'Select at least one tech.');
   if (!draft.phases.length) add('add-phase', 'Add at least one named phase.');
   for (const phase of draft.phases) {
-    if (!phase.phase.trim() || phase.phase.length > 255) add('phase-' + phase.phaseId, 'Enter a phase name (up to 255 characters).', phase.phaseId);
+    if (!availablePhases.includes(phase.phase)) add('phase-' + phase.phaseId, 'Select a phase from the available options.', phase.phaseId);
+    if (phase.phase === OTHER_PHASE && (!phase.phaseOther?.trim() || phase.phaseOther.length > 255)) add('phase-other-' + phase.phaseId, 'Enter a custom phase name (up to 255 characters).', phase.phaseId);
     if (phase.tasks.length > 100) add('tasks-' + phase.phaseId, 'A phase can have at most 100 tasks.', phase.phaseId);
     for (const task of phase.tasks) {
       if (!task.type.trim() || task.type.length > 200 || task.subType.length > 200 || task.notes.length > 4000)
@@ -547,6 +553,9 @@ export default function App() {
   const [locationOptions, setLocationOptions] = useState<{ code: string; name: string }[]>([]);
   const [locationOptionsError, setLocationOptionsError] = useState('');
   const [locationsLoading, setLocationsLoading] = useState(false);
+  const [projectPhaseCatalog, setProjectPhaseCatalog] = useState<{ project: string; phases: string[] } | null>(null);
+  const [projectPhaseError, setProjectPhaseError] = useState('');
+  const [projectPhasesLoading, setProjectPhasesLoading] = useState(false);
   const [taskOptionsReload, setTaskOptionsReload] = useState(0);
 
   const [search, setSearch] = useState('');
@@ -576,7 +585,10 @@ export default function App() {
     differentApprover !== Boolean(draft.secondaryApprover) ||
     Object.values(stagedAttachments).some(files => files.length) ||
     Object.values(queuedFileDeletes).some(files => files.length)));
-  const validationIssues = draft && validationAttempted ? validateChecklist(draft, regionOptions, differentApprover, projectMode, locationOptions) : [];
+  const phaseProjectNumber = draft && projectMode === 'existing' && !resolvingSavedProject ? draft.jobNumbers : '';
+  const availablePhases = [...new Set([...(projectMode === 'new' ? NEW_PROJECT_PHASES :
+    projectPhaseCatalog?.project === phaseProjectNumber ? projectPhaseCatalog.phases : []), OTHER_PHASE])];
+  const validationIssues = draft && validationAttempted ? validateChecklist(draft, regionOptions, differentApprover, projectMode, locationOptions, availablePhases) : [];
   const fieldIssue = (key: string) => validationIssues.find(issue => issue.key === key)?.message;
   const fieldValidation = (key: string) => ({ 'data-validation-key': key, 'data-invalid': Boolean(fieldIssue(key)), 'aria-invalid': Boolean(fieldIssue(key)) || undefined, 'data-validation-message': fieldIssue(key) });
   useEffect(() => {
@@ -798,6 +810,30 @@ export default function App() {
     void loadRegions();
     return () => controller.abort();
   }, [Boolean(draft || selected), account?.homeAccountId]);
+  useEffect(() => {
+    setProjectPhaseCatalog(null);
+    setProjectPhaseError('');
+    setProjectPhasesLoading(false);
+    if (!phaseProjectNumber || !account) return;
+    const controller = new AbortController();
+    setProjectPhasesLoading(true);
+    void (async () => {
+      try {
+        const token = await accessToken();
+        const response = await fetch('/api/project-phases?project=' + encodeURIComponent(phaseProjectNumber), {
+          headers: { Authorization: 'Bearer ' + token }, signal: controller.signal
+        });
+        if (!response.ok) throw new Error('Unable to load project phases (HTTP ' + response.status + ').');
+        const phases = await response.json() as string[];
+        if (!controller.signal.aborted) setProjectPhaseCatalog({ project: phaseProjectNumber, phases });
+      } catch (e) {
+        if (!controller.signal.aborted) setProjectPhaseError(e instanceof Error ? e.message : 'Unable to load project phases.');
+      } finally {
+        if (!controller.signal.aborted) setProjectPhasesLoading(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [phaseProjectNumber, account?.homeAccountId]);
   const needsLocations = (draft ? draft.region : selected?.region) === 'SE';
   useEffect(() => {
     setLocationOptions([]);
@@ -889,7 +925,7 @@ export default function App() {
     const attachmentSummary = savedCount === undefined
       ? 'All saved SharePoint attachments for this phase'
       : savedCount + (savedCount === 1 ? ' saved SharePoint attachment' : ' saved SharePoint attachments');
-    const message = 'Delete "' + (phase.phase.trim() || 'Untitled phase') + '"?\n\n' +
+    const message = 'Delete "' + (phaseDisplayName(phase) || 'Untitled phase') + '"?\n\n' +
       phase.tasks.length + (phase.tasks.length === 1 ? ' survey task' : ' survey tasks') +
       (isSaved ? '\n' + attachmentSummary : '') +
       (stagedCount ? '\n' + stagedCount + ' queued file(s) will be discarded.' : '') +
@@ -935,7 +971,7 @@ export default function App() {
   const save = async (submitForApproval = true) => {
     if (!draft || saving || saveLock.current || resolvingSavedProject) return;
     setValidationAttempted(true);
-    const issues = validateChecklist(draft, regionOptions, differentApprover, projectMode, locationOptions);
+    const issues = validateChecklist(draft, regionOptions, differentApprover, projectMode, locationOptions, availablePhases);
     if (issues.length) {
       const first = issues[0];
       setError(first.message);
@@ -966,7 +1002,7 @@ export default function App() {
       techs: draft.techs ?? [],
       secondaryApprover: differentApprover ? draft.secondaryApprover ?? null : null,
       phases: draft.phases.map(p => ({
-        phaseId: p.phaseId, phase: p.phase, dueDate: p.dueDate || null,
+        phaseId: p.phaseId, phase: p.phase, phaseOther: p.phase === OTHER_PHASE ? p.phaseOther?.trim() || null : null, dueDate: p.dueDate || null,
         tasks: p.tasks.map(t => ({ type: t.type, subType: t.subType, notes: t.notes }))
       }))
     });
@@ -1276,7 +1312,7 @@ export default function App() {
                     aria-controls={'phase-content-' + p.phaseId}
                     onClick={() => setCollapsedPhaseIds(ids => ids.includes(p.phaseId)
                       ? draft.phases.filter(phase => phase.phaseId !== p.phaseId).map(phase => phase.phaseId) : [...ids, p.phaseId])}>
-                    <span className="phase-card-name">{p.phase.trim() || 'Untitled phase'}</span>
+                    <span className="phase-card-name">{phaseDisplayName(p) || 'Untitled phase'}</span>
                     <span className="phase-card-summary">
                       <PhaseSummary phase={p} attachmentCount={attachmentCounts[p.phaseId]}/>
                       {validationIssues.some(issue => issue.phaseId === p.phaseId) && <span className="phase-validation-note"> · Needs attention</span>}
@@ -1298,14 +1334,26 @@ export default function App() {
                 <div className="phase-card-body" id={'phase-content-' + p.phaseId}
                   hidden={collapsedPhaseIds.includes(p.phaseId)}>
                   <div className="phase-top">
-                    <label className="field" {...fieldValidation("phase-" + p.phaseId)}>Phase name *
-                      <input value={p.phase} onChange={e => updatePhase(p.phaseId, { phase: e.target.value })}
-                        placeholder="Enter phase name"/>
-                    </label>
+                    <div className="field" {...fieldValidation("phase-" + p.phaseId)}>
+                      <label htmlFor={'phase-select-' + p.phaseId}>Phase *</label>
+                      <select id={'phase-select-' + p.phaseId} value={p.phase}
+                        onChange={e => updatePhase(p.phaseId, { phase: e.target.value, phaseOther: e.target.value === OTHER_PHASE ? p.phaseOther ?? '' : null })}>
+                        <option value="">Select phase</option>
+                        {p.phase && !availablePhases.includes(p.phase) && <option value={p.phase} disabled>{p.phase} (previous selection)</option>}
+                        {availablePhases.map(option => <option key={option} value={option}>{option}</option>)}
+                      </select>
+                      {projectMode === 'existing' && !phaseProjectNumber && <span className="muted">Select an existing project to load its phases.</span>}
+                      {projectMode === 'existing' && projectPhasesLoading && <span className="muted" role="status">Loading project phases…</span>}
+                      {projectMode === 'existing' && projectPhaseError && <span className="region-field-error" role="alert">{projectPhaseError}</span>}
+                      {projectMode === 'new' && !NEW_PROJECT_PHASES.length && <span className="muted">Standard new-project phases are not configured yet. Use Other.</span>}
+                    </div>
                     <label className="field">Due date
                       <input type="date" value={p.dueDate} onChange={e => updatePhase(p.phaseId, { dueDate: e.target.value })}/>
                     </label>
                   </div>
+                  {p.phase === OTHER_PHASE && <label className="field" {...fieldValidation("phase-other-" + p.phaseId)}>Other Phase *
+                    <input value={p.phaseOther ?? ''} maxLength={255} onChange={e => updatePhase(p.phaseId, { phaseOther: e.target.value })} placeholder="Enter phase name"/>
+                  </label>}
                   <div className="phase-task-section">
                     <div className="phase-task-header">
                       <div className="phase-task-title">
@@ -1455,7 +1503,7 @@ export default function App() {
                       <div className="phase-index" aria-hidden="true">{String(phase.phaseId).padStart(2, '0')}</div>
                       <button type="button" className="phase-card-toggle" aria-expanded={expanded}
                         aria-controls={'detail-phase-content-' + phase.phaseId} onClick={toggle}>
-                        <span className="phase-card-name">{phase.phase || 'Untitled phase'}</span>
+                        <span className="phase-card-name">{phaseDisplayName(phase) || 'Untitled phase'}</span>
                         <span className="phase-card-summary"><PhaseSummary phase={phase} attachmentCount={attachmentCounts[phase.phaseId]}/></span>
                       </button>
                       <div className="phase-card-tools">
@@ -1468,7 +1516,7 @@ export default function App() {
                     </div>
                     <div className="phase-card-body" id={'detail-phase-content-' + phase.phaseId} hidden={!expanded}>
                       <div className="phase-top">
-                        <ReadOnlyField label="Phase name" value={phase.phase}/>
+                        <ReadOnlyField label="Phase" value={phaseDisplayName(phase)}/>
                         <ReadOnlyField label="Due date" value={phase.dueDate ? formatPhaseDate(phase.dueDate) : ''}/>
                       </div>
                       <div className="phase-task-section" aria-label={'Survey tasks for ' + (phase.phase || 'phase ' + phase.phaseId)}>
