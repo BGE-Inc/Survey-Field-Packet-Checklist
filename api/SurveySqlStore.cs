@@ -52,7 +52,8 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         int Id, string JobName, string ProjectNumber, string Status,
         string? SiteAccess, string? Comments, string? ProjectManagerNumber,
         string? SecondaryApproverNumber, string? TechNumbersJson, string? CreatedByNumber,
-        string? Region, string? ApproverComments);
+        string? Region, string? ApproverComments, string? Location,
+        DateTime? CreatedAtUtc, int PhaseCount, string? EarliestDueDate, string? LocationName);
 
     // These values are taken only from the API's validated Entra access token.
     // The SPA's displayed username is not an authenticated API identity claim.
@@ -246,7 +247,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             ? person : new SurveyPerson(0, number, number, "");
     }
 
-    private static SurveyPacket AsPacket(StoredPacket row, Dictionary<string, SurveyPerson> people)
+    private static SurveyPacket AsPacket(StoredPacket row, Dictionary<string, SurveyPerson> people, string? currentEmployeeNumber)
     {
         var techNumbers = ParseNumbers(row.TechNumbersJson);
         var creator = Person(row.CreatedByNumber, people);
@@ -257,44 +258,207 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             Person(row.ProjectManagerNumber, people),
             techNumbers.Select(n => Person(n, people)!).ToArray(),
             Person(row.SecondaryApproverNumber, people),
-            [], row.Region, row.ApproverComments);
+            [], row.Region, row.ApproverComments, row.Location,
+            row.CreatedAtUtc, row.PhaseCount, row.EarliestDueDate, row.LocationName,
+            currentEmployeeNumber is null ? null : string.Equals(row.CreatedByNumber?.Trim(), currentEmployeeNumber.Trim(), StringComparison.OrdinalIgnoreCase));
     }
 
+    private const string PacketColumns = """
+        c.ID, c.JobName, c.ProjectNumber, c.Status, c.SiteAccess, c.Comments,
+        c.ProjectManagerNumber, c.SecondaryApproverNumber,
+        c.TechNumbersJson, c.CreatedByNumber, c.Region, c.ApproverComments, c.[Location],
+        c.CreatedAtUtc, phaseStats.PhaseCount,
+        CONVERT(char(10), phaseStats.EarliestDueDate, 23) AS EarliestDueDate,
+        loc.LocationName
+        """;
+
+    private const string PacketSummaryJoins = """
+        OUTER APPLY (
+            SELECT COUNT(*) AS PhaseCount, MIN(p.DueDate) AS EarliestDueDate
+            FROM dbo.Survey_FieldPacketPhases AS p
+            WHERE p.ParentID = c.ID
+        ) AS phaseStats
+        OUTER APPLY (
+            SELECT MAX(l.locationName) AS LocationName
+            FROM ukg.Locations AS l
+            WHERE c.Region = 'SE' AND l.code = c.[Location] AND l.regionCode = 'SE'
+        ) AS loc
+        """;
+
+    private static StoredPacket ReadStoredPacket(SqlDataReader reader) =>
+        new(reader.GetInt32(0), DbString(reader, 1) ?? "", DbString(reader, 2) ?? "",
+            DbString(reader, 3) ?? "Unknown", DbString(reader, 4), DbString(reader, 5),
+            DbString(reader, 6), DbString(reader, 7), DbString(reader, 8), DbString(reader, 9),
+            DbString(reader, 10), DbString(reader, 11), DbString(reader, 12),
+            reader.IsDBNull(13) ? null : DateTime.SpecifyKind(reader.GetDateTime(13), DateTimeKind.Utc),
+            reader.GetInt32(14), DbString(reader, 15), DbString(reader, 16));
+
     private static async Task<List<StoredPacket>> ReadPacketRows(
-        SqlConnection connection, int? id, CancellationToken ct)
+        SqlConnection connection, int id, CancellationToken ct)
     {
         await using var cmd = connection.CreateCommand();
-        cmd.CommandText = """
-            SELECT ID, JobName, ProjectNumber, Status, SiteAccess, Comments,
-                   ProjectManagerNumber, SecondaryApproverNumber,
-                   TechNumbersJson, CreatedByNumber, Region, ApproverComments
-            FROM dbo.Survey_FieldPacketChecklists
-            WHERE (@ID IS NULL OR ID = @ID)
-            ORDER BY ID DESC
+        cmd.CommandText = $"""
+            SELECT {PacketColumns}
+            FROM dbo.Survey_FieldPacketChecklists AS c
+            {PacketSummaryJoins}
+            WHERE c.ID = @ID
             """;
-        cmd.Parameters.Add("@ID", SqlDbType.Int).Value = id.HasValue ? (object)id.Value : DBNull.Value;
+        cmd.Parameters.Add("@ID", SqlDbType.Int).Value = id;
         var result = new List<StoredPacket>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
-            result.Add(new StoredPacket(
-                reader.GetInt32(0), DbString(reader, 1) ?? "", DbString(reader, 2) ?? "",
-                DbString(reader, 3) ?? "Unknown", DbString(reader, 4), DbString(reader, 5),
-                DbString(reader, 6), DbString(reader, 7), DbString(reader, 8), DbString(reader, 9),
-                DbString(reader, 10), DbString(reader, 11)));
+        while (await reader.ReadAsync(ct)) result.Add(ReadStoredPacket(reader));
         return result;
     }
 
-    public async Task<object> ReadPackets(CancellationToken ct)
+    // The personal-list filter is convenience, not authorization. If an
+    // authenticated identity cannot be resolved, the gallery still loads.
+    private async Task<string?> TryCurrentEmployeeNumber(SqlConnection connection, CancellationToken ct)
     {
+        try { return await CurrentEmployeeNumber(connection, null, ct); }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    private sealed record GalleryStatus(string Key, string Label, int Count);
+
+    public async Task<object> ReadPackets(
+        int page, int pageSize, string? search, string? createdBy, string? projectNumber,
+        string? status, string? sort, bool myChecklists, CancellationToken ct)
+    {
+        page = Math.Max(1, page);
+        pageSize = pageSize is 10 or 25 or 50 or 100 ? pageSize : 25;
+        // Only this fixed, server-selected sort keyword is interpolated.
+        var direction = string.Equals(sort, "oldest", StringComparison.OrdinalIgnoreCase) ? "ASC" : "DESC";
         await using var connection = Connection();
         await connection.OpenAsync(ct);
-        var rows = await ReadPacketRows(connection, null, ct);
+        var currentEmployee = await TryCurrentEmployeeNumber(connection, ct);
+        await using var cmd = connection.CreateCommand();
+        // Materialize lightweight filter keys once. Counts and filter options
+        // are computed over the same list; phase aggregates and employee
+        // expansion are needed only for the requested page. Future regional
+        // authorization must constrain the initial checklist SELECT (and the
+        // separate detail/mutation endpoints), not only the page result.
+        cmd.CommandText = $"""
+            SET NOCOUNT ON;
+
+            SELECT c.ID, c.CreatedAtUtc, c.JobName, c.ProjectNumber,
+                   NULLIF(LTRIM(RTRIM(CONVERT(nvarchar(50), c.CreatedByNumber))), '') AS CreatedByNumber,
+                   COALESCE(c.Status, 'Unknown') AS StatusLabel,
+                   CASE LOWER(LTRIM(RTRIM(COALESCE(c.Status, 'Unknown'))))
+                       WHEN 'pending approval' THEN 'pending'
+                       WHEN 'pending changes' THEN 'changes'
+                       WHEN 'approved' THEN 'approved'
+                       WHEN 'complete' THEN 'complete'
+                       WHEN 'completed' THEN 'complete'
+                       ELSE CONCAT('other:', LOWER(LTRIM(RTRIM(COALESCE(c.Status, 'Unknown')))))
+                   END AS StatusKey
+            INTO #GalleryBase
+            FROM dbo.Survey_FieldPacketChecklists AS c;
+
+            SELECT n.EmployeeNumber,
+                   COALESCE(NULLIF(LTRIM(RTRIM(e.fullName)), ''), n.EmployeeNumber) AS CreatorName
+            INTO #CreatorNames
+            FROM (SELECT DISTINCT CreatedByNumber AS EmployeeNumber
+                  FROM #GalleryBase WHERE CreatedByNumber IS NOT NULL) AS n
+            OUTER APPLY (
+                SELECT TOP (1) u.fullName
+                FROM ukg.Employee AS u
+                WHERE CONVERT(nvarchar(50), u.[number]) = n.EmployeeNumber
+                ORDER BY u.snapshotDate DESC
+            ) AS e;
+
+            SELECT b.ID, b.CreatedAtUtc, b.StatusKey
+            INTO #Matched
+            FROM #GalleryBase AS b
+            LEFT JOIN #CreatorNames AS n ON n.EmployeeNumber = b.CreatedByNumber
+            WHERE (@Search = '' OR CHARINDEX(LOWER(@Search),
+                       LOWER(CONCAT(COALESCE(b.JobName, ''), ' ', COALESCE(b.ProjectNumber, '')))) > 0)
+              AND (@CreatedBy = '' OR COALESCE(n.CreatorName, 'Not available') = @CreatedBy)
+              AND (@ProjectNumber = '' OR b.ProjectNumber = @ProjectNumber)
+              AND (@MyChecklists = 0 OR (@EmployeeNumber IS NOT NULL AND b.CreatedByNumber = @EmployeeNumber));
+
+            DECLARE @MatchingCount int = (
+                SELECT COUNT(*) FROM #Matched
+                WHERE (@Status = '' AND StatusKey <> 'complete') OR (@Status <> '' AND StatusKey = @Status)
+            );
+            DECLARE @LastPage int = CASE WHEN @MatchingCount = 0 THEN 1 ELSE ((@MatchingCount - 1) / @PageSize) + 1 END;
+            DECLARE @EffectivePage int = CASE WHEN @Page > @LastPage THEN @LastPage ELSE @Page END;
+            DECLARE @Offset int = (@EffectivePage - 1) * @PageSize;
+
+            SELECT @MatchingCount AS MatchingCount, @EffectivePage AS Page,
+                   (SELECT COUNT(*) FROM #GalleryBase WHERE StatusKey <> 'complete') AS OpenTotal,
+                   (SELECT COUNT(*) FROM #GalleryBase WHERE StatusKey = 'complete') AS CompleteTotal;
+
+            SELECT b.StatusKey, MIN(b.StatusLabel) AS StatusLabel,
+                   SUM(CASE WHEN m.ID IS NULL THEN 0 ELSE 1 END) AS MatchingCount
+            FROM #GalleryBase AS b LEFT JOIN #Matched AS m ON m.ID = b.ID
+            GROUP BY b.StatusKey
+            ORDER BY b.StatusKey;
+
+            SELECT DISTINCT COALESCE(n.CreatorName, 'Not available') AS CreatorName
+            FROM #GalleryBase AS b
+            LEFT JOIN #CreatorNames AS n ON n.EmployeeNumber = b.CreatedByNumber
+            ORDER BY CreatorName;
+
+            SELECT DISTINCT ProjectNumber FROM #GalleryBase
+            WHERE NULLIF(LTRIM(RTRIM(ProjectNumber)), '') IS NOT NULL
+            ORDER BY ProjectNumber;
+
+            ;WITH PageIds AS (
+                SELECT ID, CreatedAtUtc FROM #Matched
+                WHERE (@Status = '' AND StatusKey <> 'complete') OR (@Status <> '' AND StatusKey = @Status)
+                ORDER BY CASE WHEN CreatedAtUtc IS NULL THEN 1 ELSE 0 END,
+                         CreatedAtUtc {direction}, ID {direction}
+                OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY
+            )
+            SELECT {PacketColumns}
+            FROM PageIds AS pg
+            INNER JOIN dbo.Survey_FieldPacketChecklists AS c ON c.ID = pg.ID
+            {PacketSummaryJoins}
+            ORDER BY CASE WHEN pg.CreatedAtUtc IS NULL THEN 1 ELSE 0 END,
+                     pg.CreatedAtUtc {direction}, pg.ID {direction};
+            """;
+        cmd.Parameters.Add("@Page", SqlDbType.Int).Value = page;
+        cmd.Parameters.Add("@PageSize", SqlDbType.Int).Value = pageSize;
+        cmd.Parameters.Add("@Search", SqlDbType.NVarChar, -1).Value = search ?? "";
+        cmd.Parameters.Add("@CreatedBy", SqlDbType.NVarChar, -1).Value = createdBy ?? "";
+        cmd.Parameters.Add("@ProjectNumber", SqlDbType.NVarChar, -1).Value = projectNumber ?? "";
+        cmd.Parameters.Add("@Status", SqlDbType.NVarChar, -1).Value = status?.Trim().ToLowerInvariant() ?? "";
+        cmd.Parameters.Add("@MyChecklists", SqlDbType.Bit).Value = myChecklists;
+        cmd.Parameters.Add("@EmployeeNumber", SqlDbType.NVarChar, 50).Value = Db(currentEmployee);
+
+        int total, effectivePage, openTotal, completeTotal;
+        var statuses = new List<GalleryStatus>();
+        var creators = new List<string>();
+        var projects = new List<string>();
+        var rows = new List<StoredPacket>();
+        await using (var reader = await cmd.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct)) throw new InvalidOperationException("The checklist gallery did not return pagination metadata.");
+            total = reader.GetInt32(0);
+            effectivePage = reader.GetInt32(1);
+            openTotal = reader.GetInt32(2);
+            completeTotal = reader.GetInt32(3);
+            await reader.NextResultAsync(ct);
+            while (await reader.ReadAsync(ct))
+                statuses.Add(new GalleryStatus(reader.GetString(0), DbString(reader, 1)?.Trim() ?? "Unknown status", reader.GetInt32(2)));
+            await reader.NextResultAsync(ct);
+            while (await reader.ReadAsync(ct)) creators.Add(reader.GetString(0));
+            await reader.NextResultAsync(ct);
+            while (await reader.ReadAsync(ct)) projects.Add(reader.GetString(0));
+            await reader.NextResultAsync(ct);
+            while (await reader.ReadAsync(ct)) rows.Add(ReadStoredPacket(reader));
+        }
+
         var numbers = rows.SelectMany(row =>
             new[] { row.CreatedByNumber, row.ProjectManagerNumber, row.SecondaryApproverNumber }
                 .Concat(ParseNumbers(row.TechNumbersJson)));
         var people = await EmployeeDirectory(connection, numbers, ct);
-        var packets = rows.Select(row => AsPacket(row, people)).ToArray();
-        return new { items = packets, count = packets.Length, readOnly = true };
+        var packets = rows.Select(row => AsPacket(row, people, currentEmployee)).ToArray();
+        return new {
+            items = packets, count = packets.Length, total, page = effectivePage, pageSize,
+            openTotal, completeTotal, statuses, creators, projects,
+            personalFilterAvailable = currentEmployee is not null, readOnly = true
+        };
     }
 
     public async Task<SurveyPacket?> ReadPacket(int id, CancellationToken ct)
@@ -307,7 +471,8 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         var people = await EmployeeDirectory(connection,
             new[] { row.CreatedByNumber, row.ProjectManagerNumber, row.SecondaryApproverNumber }
                 .Concat(ParseNumbers(row.TechNumbersJson)), ct);
-        return AsPacket(row, people);
+        var currentEmployee = await TryCurrentEmployeeNumber(connection, ct);
+        return AsPacket(row, people, currentEmployee);
     }
 
     public async Task<object> ReadPhases(int checklistId, CancellationToken ct)
@@ -316,7 +481,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         await connection.OpenAsync(ct);
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = """
-            SELECT p.PhaseID, p.Phase, p.DueDate, p.Tasks
+            SELECT p.PhaseID, p.Phase, p.DueDate, p.Tasks, p.PhaseOther, p.[Task]
             FROM dbo.Survey_FieldPacketPhases AS p
             WHERE p.ParentID = @ParentID
             ORDER BY p.PhaseID
@@ -335,7 +500,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             phases.Add(new SurveyPhase(
                 reader.GetInt32(0), DbString(reader, 1) ?? "",
                 reader.IsDBNull(2) ? "" : reader.GetDateTime(2).ToString("yyyy-MM-dd"),
-                tasks));
+                tasks, DbString(reader, 4), DbString(reader, 5)));
         }
         return new { items = phases, count = phases.Count, readOnly = true };
     }
@@ -398,10 +563,99 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         return regions;
     }
 
+    // Save the combined phase code and name as a display snapshot for PDFs
+    // and emails. The internal PhaseID and SQL row ID remain unrelated.
+    public async Task<object> ReadProjectPhases(string? project, CancellationToken ct)
+    {
+        var number = project?.Trim();
+        if (string.IsNullOrWhiteSpace(number) || number.Length > 50)
+            throw new ArgumentException("A valid project number is required.");
+        await using var connection = Connection();
+        await connection.OpenAsync(ct);
+        await using var command = new SqlCommand("""
+            SELECT DISTINCT
+                CONCAT(LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Phase]))),
+                    CASE WHEN NULLIF(LTRIM(RTRIM([ProjectName])), '') IS NULL
+                         THEN N''
+                         ELSE CONCAT(N' - ', LTRIM(RTRIM([ProjectName])))
+                    END) AS Phase
+            FROM [dbo].[PhaseSummary]
+            WHERE [Project] = @Project
+              AND NULLIF(LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Phase]))), '') IS NOT NULL
+            ORDER BY Phase
+            """, connection);
+        command.Parameters.Add("@Project", SqlDbType.NVarChar, 50).Value = number;
+        var phases = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            phases.Add(reader.GetString(0));
+        return phases;
+    }
+
+    // The Vantagepoint task catalog is separate from the survey task JSON.
+    private const string ProjectTaskQuery = """
+        SELECT DISTINCT LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Phase]))) AS PhaseCode,
+            CONCAT(LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Task]))),
+                CASE WHEN NULLIF(LTRIM(RTRIM([ProjectName])), '') IS NULL
+                     THEN N''
+                     ELSE CONCAT(N' - ', LTRIM(RTRIM([ProjectName])))
+                END) AS TaskLabel
+        FROM [dbo].[TaskSummary]
+        WHERE [Project] = @Project
+          AND NULLIF(LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Phase]))), '') IS NOT NULL
+          AND NULLIF(LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Task]))), '') IS NOT NULL
+        ORDER BY PhaseCode, TaskLabel
+        """;
+
+    private sealed record ProjectTaskOption(string PhaseCode, string Task);
+
+    private static async Task<List<ProjectTaskOption>> LoadProjectTasks(
+        SqlConnection connection, SqlTransaction? transaction, string project, CancellationToken ct)
+    {
+        await using var command = new SqlCommand(ProjectTaskQuery, connection, transaction);
+        command.Parameters.Add("@Project", SqlDbType.NVarChar, 50).Value = project;
+        var tasks = new List<ProjectTaskOption>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            tasks.Add(new ProjectTaskOption(reader.GetString(0), reader.GetString(1)));
+        return tasks;
+    }
+
+    public async Task<object> ReadProjectTasks(string? project, CancellationToken ct)
+    {
+        var number = project?.Trim();
+        if (string.IsNullOrWhiteSpace(number) || number.Length > 50)
+            throw new ArgumentException("A valid project number is required.");
+        await using var connection = Connection();
+        await connection.OpenAsync(ct);
+        return await LoadProjectTasks(connection, null, number, ct);
+    }
+
+    public async Task<object> ReadLocations(CancellationToken ct)
+    {
+        await using var connection = Connection();
+        await connection.OpenAsync(ct);
+        await using var command = new SqlCommand("""
+            SELECT UPPER(LTRIM(RTRIM([code]))) AS Code,
+                   MAX(LTRIM(RTRIM([locationName]))) AS Name
+            FROM [ukg].[Locations]
+            WHERE UPPER(LTRIM(RTRIM([regionCode]))) = N'SE'
+              AND NULLIF(LTRIM(RTRIM([code])), '') IS NOT NULL
+              AND NULLIF(LTRIM(RTRIM([locationName])), '') IS NOT NULL
+            GROUP BY UPPER(LTRIM(RTRIM([code])))
+            ORDER BY Name, Code
+            """, connection);
+        var locations = new List<object>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            locations.Add(new { code = reader.GetString(0), name = reader.GetString(1) });
+        return locations;
+    }
+
     // Compare-and-swap claim: only the original requester can submit or
     // resubmit a rejected checklist. Never reset an ambiguous dispatch.
     // The database marker prevents duplicate requests on concurrent calls.
-    public async Task<string?> BeginApprovalDispatch(int checklistId, Guid dispatchId, CancellationToken ct)
+    public async Task<(string? Region, string EventType)> BeginApprovalDispatch(int checklistId, Guid dispatchId, CancellationToken ct)
     {
         await using var connection = Connection();
         await connection.OpenAsync(ct);
@@ -413,7 +667,8 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 ApprovalDispatchStatus = N'Starting',
                 ApprovalDispatchId = @DispatchId,
                 ApprovalDispatchStartedAtUtc = SYSUTCDATETIME()
-            OUTPUT INSERTED.Region
+            OUTPUT INSERTED.Region,
+                   CASE WHEN DELETED.Status = N'Pending Changes' THEN N'Update' ELSE N'New' END
             WHERE ID = @ID AND CreatedByNumber = @Requester
               AND ((Status = N'Pending Approval' AND ApprovalDispatchStatus = N'NotStarted')
                    OR (Status = N'Pending Changes' AND ApprovalDispatchStatus IN (N'Sent', N'NotStarted')))
@@ -421,12 +676,12 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         command.Parameters.Add("@ID", SqlDbType.Int).Value = checklistId;
         command.Parameters.Add("@Requester", SqlDbType.NVarChar, 50).Value = requesterNumber;
         command.Parameters.Add("@DispatchId", SqlDbType.UniqueIdentifier).Value = dispatchId;
-        var region = await command.ExecuteScalarAsync(ct);
-        if (region is null)
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
             throw new ChecklistNotEditableException(
                 "Approval has already been requested, is being processed, or this checklist " +
                 "is not eligible for submission or resubmission by the signed-in employee.");
-        return region is DBNull ? null : region.ToString();
+        return (DbString(reader, 0), reader.GetString(1));
     }
 
     public async Task CompleteApprovalDispatch(
@@ -489,10 +744,21 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             throw new ArgumentException("Job name or project number exceeds the SQL field length.");
         if (!new[] { "TXH", "TXN", "TXC", "SE" }.Contains(input.Region?.Trim().ToUpperInvariant()))
             throw new ArgumentException("Select a region: TXH, TXN, TXC, or SE.");
+        var location = string.Equals(input.Region?.Trim(), "SE", StringComparison.OrdinalIgnoreCase)
+            ? input.Location?.Trim().ToUpperInvariant() : null;
+        if (string.Equals(input.Region?.Trim(), "SE", StringComparison.OrdinalIgnoreCase) &&
+            (string.IsNullOrWhiteSpace(location) || location.Length > 50))
+            throw new ArgumentException("Select a Southeast location.");
         if (input.Phases is null || input.Phases.Count == 0 ||
             input.Phases.Any(phase => phase.PhaseId <= 0 ||
                 string.IsNullOrWhiteSpace(phase.Phase) || phase.Phase.Length > 255))
             throw new ArgumentException("At least one named phase is required.");
+        if (input.Phases.Any(phase => (phase.PhaseOther?.Length ?? 0) > 255 ||
+            (string.Equals(phase.Phase.Trim(), "Other", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(phase.PhaseOther))))
+            throw new ArgumentException("Enter a custom phase name (up to 255 characters) when Other is selected.");
+        if (input.Phases.Any(phase => (phase.Task?.Length ?? 0) > 255 ||
+            (string.Equals(phase.Phase.Trim(), "Other", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(phase.Task))))
+            throw new ArgumentException("Select a valid project task (up to 255 characters). Other phases cannot have a project task.");
         if (input.Phases.Select(phase => phase.PhaseId).Distinct().Count() != input.Phases.Count)
             throw new ArgumentException("Phase numbers must be unique.");
         if (input.Phases.Any(phase => (phase.Tasks?.Count ?? 0) > 100 ||
@@ -509,6 +775,30 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         try
         {
             var actor = await CurrentEmployeeNumber(connection, transaction, ct);
+            if (location is not null)
+            {
+                await using var locationCommand = new SqlCommand("""
+                    SELECT TOP (1) 1 FROM [ukg].[Locations]
+                    WHERE UPPER(LTRIM(RTRIM([regionCode]))) = N'SE'
+                      AND UPPER(LTRIM(RTRIM([code]))) = @Location
+                      AND NULLIF(LTRIM(RTRIM([locationName])), '') IS NOT NULL
+                    """, connection, transaction);
+                locationCommand.Parameters.Add("@Location", SqlDbType.NVarChar, 50).Value = location;
+                if (await locationCommand.ExecuteScalarAsync(ct) is null)
+                    throw new ArgumentException("Select a valid Southeast location.");
+            }
+            var selectedTasks = input.Phases.Where(phase => !string.IsNullOrWhiteSpace(phase.Task)).ToArray();
+            if (selectedTasks.Length > 0)
+            {
+                var catalog = await LoadProjectTasks(connection, transaction, input.JobNumbers.Trim(), ct);
+                foreach (var phase in selectedTasks)
+                {
+                    var phaseCode = phase.Phase.Trim().Split(' ', 2)[0];
+                    if (!catalog.Any(option => option.PhaseCode == phaseCode &&
+                        option.Task == phase.Task!.Trim()))
+                        throw new ArgumentException("Select a task belonging to the selected project and phase.");
+                }
+            }
             var manager = await ResolveWritePerson(connection, transaction, input.ProjectManager, ct);
             var approver = input.SecondaryApprover is null ? null :
                 await ResolveWritePerson(connection, transaction, input.SecondaryApprover, ct);
@@ -543,14 +833,14 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
 
                 await using var cmd = new SqlCommand("""
                     UPDATE dbo.Survey_FieldPacketChecklists
-                    SET JobName = @Name, ProjectNumber = @Project, Region = @Region,
+                    SET JobName = @Name, ProjectNumber = @Project, Region = @Region, [Location] = @Location,
                         ProjectManagerNumber = @Manager, SecondaryApproverNumber = @Approver,
                         TechNumbersJson = @Techs, SiteAccess = @SiteAccess, Comments = @Comments,
                         ModifiedByNumber = @Actor, ModifiedAtUtc = SYSUTCDATETIME()
                     WHERE ID = @ID
                     """, connection, transaction);
                 cmd.Parameters.Add("@ID", SqlDbType.Int).Value = id.Value;
-                AddPacketValues(cmd, input, manager, approver, techJson, actor);
+                AddPacketValues(cmd, input, manager, approver, techJson, actor, location);
                 await cmd.ExecuteNonQueryAsync(ct);
                 savedId = id.Value;
             }
@@ -558,15 +848,15 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             {
                 await using var cmd = new SqlCommand("""
                     INSERT dbo.Survey_FieldPacketChecklists
-                        (JobName, ProjectNumber, Region, ProjectManagerNumber, SecondaryApproverNumber,
+                        (JobName, ProjectNumber, Region, [Location], ProjectManagerNumber, SecondaryApproverNumber,
                          TechNumbersJson, SiteAccess, Comments, Status, SubmittedAtUtc,
                          CreatedByNumber, ModifiedByNumber)
                     OUTPUT INSERTED.ID
-                    VALUES (@Name, @Project, @Region, @Manager, @Approver,
+                    VALUES (@Name, @Project, @Region, @Location, @Manager, @Approver,
                             @Techs, @SiteAccess, @Comments, 'Pending Approval',
                             SYSUTCDATETIME(), @Actor, @Actor)
                     """, connection, transaction);
-                AddPacketValues(cmd, input, manager, approver, techJson, actor);
+                AddPacketValues(cmd, input, manager, approver, techJson, actor, location);
                 savedId = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
             }
 
@@ -600,16 +890,19 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 var exists = oldPhases.TryGetValue(phase.PhaseId, out var phaseRowId);
                 cmd.CommandText = exists ? """
                     UPDATE dbo.Survey_FieldPacketPhases
-                    SET Phase = @Phase, DueDate = @DueDate, Tasks = @Tasks,
+                    SET Phase = @Phase, PhaseOther = @PhaseOther, [Task] = @Task, DueDate = @DueDate, Tasks = @Tasks,
                         ModifiedByNumber = @Actor, ModifiedAtUtc = SYSUTCDATETIME()
                     WHERE ID = @RowID AND ParentID = @ParentID
                     """ : """
                     INSERT dbo.Survey_FieldPacketPhases
-                        (ParentID, PhaseID, Phase, DueDate, Tasks, CreatedByNumber, ModifiedByNumber)
-                    VALUES (@ParentID, @PhaseID, @Phase, @DueDate, @Tasks, @Actor, @Actor)
+                        (ParentID, PhaseID, Phase, PhaseOther, [Task], DueDate, Tasks, CreatedByNumber, ModifiedByNumber)
+                    VALUES (@ParentID, @PhaseID, @Phase, @PhaseOther, @Task, @DueDate, @Tasks, @Actor, @Actor)
                     """;
                 cmd.Parameters.Add("@ParentID", SqlDbType.Int).Value = savedId;
                 cmd.Parameters.Add("@Phase", SqlDbType.NVarChar, 255).Value = phase.Phase.Trim();
+                cmd.Parameters.Add("@PhaseOther", SqlDbType.NVarChar, 255).Value =
+                    string.Equals(phase.Phase.Trim(), "Other", StringComparison.OrdinalIgnoreCase) ? Db(phase.PhaseOther) : DBNull.Value;
+                cmd.Parameters.Add("@Task", SqlDbType.NVarChar, 255).Value = Db(phase.Task);
                 cmd.Parameters.Add("@Tasks", SqlDbType.NVarChar, -1).Value = tasks;
                 cmd.Parameters.Add("@Actor", SqlDbType.NVarChar, 50).Value = actor;
                 object dueDate = DBNull.Value;
@@ -658,11 +951,12 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
 
     private static void AddPacketValues(
         SqlCommand cmd, PacketWrite input, string manager, string? approver,
-        string techsJson, string actor)
+        string techsJson, string actor, string? location)
     {
         cmd.Parameters.Add("@Name", SqlDbType.NVarChar, 255).Value = input.JobNames.Trim();
         cmd.Parameters.Add("@Project", SqlDbType.NVarChar, 50).Value = input.JobNumbers.Trim();
         cmd.Parameters.Add("@Region", SqlDbType.NVarChar, 100).Value = input.Region!.Trim().ToUpperInvariant();
+        cmd.Parameters.Add("@Location", SqlDbType.NVarChar, 50).Value = Db(location);
         cmd.Parameters.Add("@Manager", SqlDbType.NVarChar, 50).Value = manager;
         cmd.Parameters.Add("@Approver", SqlDbType.NVarChar, 50).Value = Db(approver);
         cmd.Parameters.Add("@Techs", SqlDbType.NVarChar, -1).Value = techsJson;
@@ -674,8 +968,9 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
 
 sealed record SurveyPerson(int Id, string Number, string DisplayName, string Email);
 sealed record SurveyTask(string Id, string Type, string SubType, string Notes);
-sealed record SurveyPhase(int PhaseId, string Phase, string DueDate, SurveyTask[] Tasks);
+sealed record SurveyPhase(int PhaseId, string Phase, string DueDate, SurveyTask[] Tasks, string? PhaseOther = null, string? Task = null);
 sealed record SurveyPacket(int Id, string JobNames, string JobNumbers, string Status,
     string CreatedBy, string SiteAccess, string Comments,
     SurveyPerson? ProjectManager, SurveyPerson[] Techs, SurveyPerson? SecondaryApprover,
-    SurveyPhase[] Phases, string? Region, string? ApproverComments);
+    SurveyPhase[] Phases, string? Region, string? ApproverComments, string? Location,
+    DateTime? CreatedAtUtc, int PhaseCount, string? EarliestDueDate, string? LocationName, bool? IsMine);

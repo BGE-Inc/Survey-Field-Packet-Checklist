@@ -84,9 +84,14 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 var routes = app.MapGroup("/api").RequireAuthorization().RequireScope("access_as_user");
 routes.MapGet("/me", (System.Security.Claims.ClaimsPrincipal user) =>
     Results.Ok(new { name = user.Identity?.Name, authenticated = true }));
-routes.MapGet("/packets", async (SurveySqlStore sql, ILogger<SurveySqlStore> logger, CancellationToken ct) =>
+routes.MapGet("/packets", async (int? page, int? pageSize, string? search, string? createdBy,
+    string? projectNumber, string? status, string? sort, bool? myChecklists,
+    SurveySqlStore sql, ILogger<SurveySqlStore> logger, CancellationToken ct) =>
 {
-    try { return Results.Json(await sql.ReadPackets(ct)); }
+    if (search?.Length > 4000 || createdBy?.Length > 4000 || projectNumber?.Length > 4000 || status?.Length > 4000)
+        return Results.BadRequest(new { error = "Checklist filter text is too long." });
+    try { return Results.Json(await sql.ReadPackets(page ?? 1, pageSize ?? 25,
+        search, createdBy, projectNumber, status, sort, myChecklists ?? false, ct)); }
     catch (SqlException ex)
     {
         logger.LogError(ex, "Survey checklist dashboard SQL query failed");
@@ -119,6 +124,26 @@ routes.MapGet("/regions", async (SurveySqlStore sql, CancellationToken ct) =>
 {
     try { return Results.Ok(await sql.ReadRegions(ct)); }
     catch (SqlException) { return Results.Problem("Unable to load region options from vp.OrgMapping.", statusCode: 502); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+});
+routes.MapGet("/project-phases", async (string? project, SurveySqlStore sql, CancellationToken ct) =>
+{
+    try { return Results.Ok(await sql.ReadProjectPhases(project, ct)); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (SqlException) { return Results.Problem("Unable to load project phases from dbo.PhaseSummary.", statusCode: 502); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+});
+routes.MapGet("/project-tasks", async (string? project, SurveySqlStore sql, CancellationToken ct) =>
+{
+    try { return Results.Ok(await sql.ReadProjectTasks(project, ct)); }
+    catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+    catch (SqlException) { return Results.Problem("Unable to load project tasks from dbo.TaskSummary.", statusCode: 502); }
+    catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
+});
+routes.MapGet("/locations", async (SurveySqlStore sql, CancellationToken ct) =>
+{
+    try { return Results.Ok(await sql.ReadLocations(ct)); }
+    catch (SqlException) { return Results.Problem("Unable to load Southeast location options from ukg.Locations.", statusCode: 502); }
     catch (InvalidOperationException ex) { return Results.Problem(ex.Message, statusCode: 503); }
 });
 routes.MapGet("/survey-task-options", async (SurveySqlStore sql, CancellationToken ct) =>
@@ -169,9 +194,9 @@ routes.MapPost("/packets/{id:int}/submit", async (
     var claimed = false;
     try
     {
-        var region = await sql.BeginApprovalDispatch(id, dispatchId, ct);
+        var dispatch = await sql.BeginApprovalDispatch(id, dispatchId, ct);
         claimed = true;
-        await workflow.TriggerAsync(id, region, dispatchId, ct);
+        await workflow.TriggerAsync(id, dispatch.Region, dispatchId, dispatch.EventType, ct);
         await sql.CompleteApprovalDispatch(id, dispatchId, true, CancellationToken.None);
         return Results.Accepted(value: new { configured = true, accepted = true, dispatchId });
     }
@@ -268,11 +293,11 @@ sealed class ChecklistNotEditableException(string message) : Exception(message);
 sealed class PhaseDocumentCleanupException(string message, Exception inner) : Exception(message, inner);
 
 record TaskWrite(string Type, string SubType, string Notes);
-record PhaseWrite(int PhaseId, string Phase, string? DueDate, List<TaskWrite>? Tasks);
+record PhaseWrite(int PhaseId, string Phase, string? DueDate, List<TaskWrite>? Tasks, string? PhaseOther = null, string? Task = null);
 record PersonWrite(int Id, string? DisplayName, string? Email, string? Number = null);
 record PacketWrite(string JobNames, string JobNumbers, string? SiteAccess, string? Comments, List<PhaseWrite> Phases,
     PersonWrite? ProjectManager, List<PersonWrite>? Techs, PersonWrite? SecondaryApprover, string? Region = null,
-    List<int>? RemovedPhaseIds = null);
+    List<int>? RemovedPhaseIds = null, string? Location = null);
 
 sealed class ProjectLookup(IConfiguration config)
 {

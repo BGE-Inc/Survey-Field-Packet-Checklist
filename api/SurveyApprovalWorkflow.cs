@@ -16,7 +16,7 @@ sealed class SurveyApprovalWorkflow(
         config.GetValue<bool>("ApprovalWorkflow:Enabled") &&
         !string.IsNullOrWhiteSpace(config["ApprovalWorkflow:TriggerUrl"]);
 
-    public async Task TriggerAsync(int checklistId, string? region, Guid dispatchId, CancellationToken ct)
+    public async Task TriggerAsync(int checklistId, string? region, Guid dispatchId, string eventType, CancellationToken ct)
     {
         if (!Enabled)
             throw new InvalidOperationException("Power Automate approval workflow is not configured.");
@@ -42,7 +42,7 @@ sealed class SurveyApprovalWorkflow(
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
         request.Content = JsonContent.Create(new
         {
-            eventType = "ChecklistSubmitted",
+            eventType,
             checklistId,
             region,
             dispatchId

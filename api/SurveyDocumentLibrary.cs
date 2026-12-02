@@ -292,8 +292,7 @@ sealed class SurveyDocumentLibrary(
                 var listItem = await FileListItem(location.Library, itemId, ct);
                 if (!MatchingPhase(listItem, location.Library.PhaseColumn, location.RowId)) continue;
                 var storedName = Text(item, "name") ?? "";
-                var original = storedName.Length > 33 && storedName[32] == '_'
-                    ? storedName[33..] : storedName;
+                var original = DisplayAttachmentName(storedName, location.RowId);
                 results.Add(new StoredFile(itemId, original,
                     item.TryGetProperty("size", out var size) && size.TryGetInt64(out var bytes) ? bytes : 0,
                     Text(item, "webUrl") ?? ""));
@@ -383,6 +382,21 @@ sealed class SurveyDocumentLibrary(
         return location is null ? Array.Empty<StoredFile>() : await ListForLocation(location, ct);
     }
 
+    private static string PhasePrefix(int rowId) =>
+        rowId.ToString(System.Globalization.CultureInfo.InvariantCulture) + "_";
+
+    private static string DisplayAttachmentName(string storedName, int rowId)
+    {
+        var prefix = PhasePrefix(rowId);
+        if (storedName.StartsWith(prefix, StringComparison.Ordinal) && storedName.Length > prefix.Length)
+            return storedName[prefix.Length..];
+        // Legacy attachments retain their existing physical names and URLs.
+        if (storedName.Length > 33 && storedName[32] == '_' &&
+            Guid.TryParseExact(storedName[..32], "N", out _))
+            return storedName[33..];
+        return storedName;
+    }
+
     private static void ValidateName(string name)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Length > 180 ||
@@ -411,9 +425,11 @@ sealed class SurveyDocumentLibrary(
         }
         if (buffer.Length == 0) throw new ArgumentException("Attachment is empty.");
 
-        var storedName = Guid.NewGuid().ToString("N") + "_" + fileName;
+        var storedName = PhasePrefix(location.RowId) + fileName;
         var drive = Drive(location.Library);
-        var uploadPath = $"{drive}/items/{Uri.EscapeDataString(location.FolderId)}:/{Uri.EscapeDataString(storedName)}:/content";
+        // Graph defaults to replacing a file on PUT. Request a unique name
+        // instead, so a second attachment with the same name cannot replace it.
+        var uploadPath = $"{drive}/items/{Uri.EscapeDataString(location.FolderId)}:/{Uri.EscapeDataString(storedName)}:/content?@microsoft.graph.conflictBehavior=rename";
         JsonElement uploaded;
         using (var request = await Authorized(HttpMethod.Put, uploadPath, ct))
         {
@@ -440,7 +456,9 @@ sealed class SurveyDocumentLibrary(
             catch { /* Best-effort cleanup; preserve original error. */ }
             throw;
         }
-        return new StoredFile(driveItemId, fileName, buffer.Length, Text(uploaded, "webUrl") ?? "");
+        return new StoredFile(driveItemId,
+            DisplayAttachmentName(Text(uploaded, "name") ?? storedName, location.RowId),
+            buffer.Length, Text(uploaded, "webUrl") ?? "");
     }
 
     public async Task DeleteAttachment(int checklistId, int phaseId, string fileId, CancellationToken ct)
