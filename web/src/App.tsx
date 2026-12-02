@@ -228,7 +228,9 @@ function Picker<T>({ label, options, selected, onChange, placeholder,
     }
   }, [isOpen, active, optionKeys, loading, error]);
   const choose = (option: PickerOption<T>) => {
-    onChange(multiple ? [...selected.map(item => item.value), option.value] : [option.value]);
+    // Re-selecting the current single value must not clear dependent fields.
+    if (multiple || selected[0]?.key !== option.key)
+      onChange(multiple ? [...selected.map(item => item.value), option.value] : [option.value]);
     input.current?.focus();
     close();
   };
@@ -319,7 +321,7 @@ function PeoplePicker({ label, multiple = false, value, onChange, token }: { lab
     return () => { clearTimeout(timer); controller.abort(); };
   }, [query]);
   const option = (person: Person): PickerOption<Person> => ({
-    key: person.number || person.email.toLowerCase() || String(person.id),
+    key: person.number || (person.email ?? '').toLowerCase() || String(person.id),
     label: person.displayName, detail: person.email, value: person
   });
   const matches = results.filter(person => !multiple || !value.some(existing =>
