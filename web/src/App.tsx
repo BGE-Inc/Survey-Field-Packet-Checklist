@@ -1196,7 +1196,7 @@ export default function App() {
               ' and all attachments were saved. Power Automate approval is not configured yet.';
           } else {
             handoffNotice = 'Checklist #' + savedChecklistId +
-              ' and all attachments were saved. The approval request was sent to Power Automate.';
+              ' and all attachments were saved and submitted for approval.';
           }
         } catch {
           handoffWarning = true;
