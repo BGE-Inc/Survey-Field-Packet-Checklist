@@ -68,8 +68,15 @@ const NEW_PROJECT_PHASES: string[] = [
 const OTHER_PHASE = 'Other';
 const phaseDisplayName = (phase: Phase) => phase.phase === OTHER_PHASE ? phase.phaseOther?.trim() || OTHER_PHASE : phase.phase.trim();
 
+type ProjectTaskOption = { phaseCode: string; task: string };
+function projectTasksForPhase(phase: string, catalog: ProjectTaskOption[]) {
+  if (!phase || phase === OTHER_PHASE) return [];
+  const code = phase.trim().split(/\s+/)[0];
+  return [...new Set(catalog.filter(option => option.phaseCode === code).map(option => option.task))];
+}
+
 type ValidationIssue = { key: string; message: string; phaseId?: number };
-function validateChecklist(draft: Packet, regions: { code: string }[], differentApprover: boolean, projectMode: 'existing' | 'new', locations: { code: string }[], availablePhases: string[]): ValidationIssue[] {
+function validateChecklist(draft: Packet, regions: { code: string }[], differentApprover: boolean, projectMode: 'existing' | 'new', locations: { code: string }[], availablePhases: string[], projectTasks: ProjectTaskOption[]): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const add = (key: string, message: string, phaseId?: number) => issues.push({ key, message, phaseId });
   if (projectMode === 'existing') {
@@ -89,6 +96,8 @@ function validateChecklist(draft: Packet, regions: { code: string }[], different
     if (!availablePhases.includes(phase.phase)) add('phase-' + phase.phaseId, 'Select a phase from the available options.', phase.phaseId);
     else if (phase.phase.length > 255) add('phase-' + phase.phaseId, 'The selected phase exceeds the 255-character storage limit.', phase.phaseId);
     if (phase.phase === OTHER_PHASE && (!phase.phaseOther?.trim() || phase.phaseOther.length > 255)) add('phase-other-' + phase.phaseId, 'Enter a custom phase name (up to 255 characters).', phase.phaseId);
+    if (phase.task && (phase.task.length > 255 || projectMode !== 'existing' || !projectTasksForPhase(phase.phase, projectTasks).includes(phase.task)))
+      add('project-task-' + phase.phaseId, 'Select a valid task for this project and phase, or clear the task.', phase.phaseId);
     if (phase.tasks.length > 100) add('tasks-' + phase.phaseId, 'A phase can have at most 100 tasks.', phase.phaseId);
     for (const task of phase.tasks) {
       if (!task.type.trim() || task.type.length > 200 || task.subType.length > 200 || task.notes.length > 4000)
@@ -592,6 +601,9 @@ export default function App() {
   const [projectPhaseCatalog, setProjectPhaseCatalog] = useState<{ project: string; phases: string[] } | null>(null);
   const [projectPhaseError, setProjectPhaseError] = useState('');
   const [projectPhasesLoading, setProjectPhasesLoading] = useState(false);
+  const [projectTaskCatalog, setProjectTaskCatalog] = useState<{ project: string; tasks: ProjectTaskOption[] } | null>(null);
+  const [projectTasksLoading, setProjectTasksLoading] = useState(false);
+  const [projectTaskError, setProjectTaskError] = useState('');
   const [taskOptionsReload, setTaskOptionsReload] = useState(0);
 
   const [search, setSearch] = useState('');
@@ -625,7 +637,8 @@ export default function App() {
   const phaseCatalog = projectMode === 'new' ? NEW_PROJECT_PHASES :
     projectPhaseCatalog && projectPhaseCatalog.project === phaseProjectNumber ? projectPhaseCatalog.phases : [];
   const availablePhases = [...new Set(phaseCatalog.filter(option => option !== OTHER_PHASE)), OTHER_PHASE];
-  const validationIssues = draft && validationAttempted ? validateChecklist(draft, regionOptions, differentApprover, projectMode, locationOptions, availablePhases) : [];
+  const availableProjectTasks = projectTaskCatalog && projectTaskCatalog.project === phaseProjectNumber ? projectTaskCatalog.tasks : [];
+  const validationIssues = draft && validationAttempted ? validateChecklist(draft, regionOptions, differentApprover, projectMode, locationOptions, availablePhases, availableProjectTasks) : [];
   const fieldIssue = (key: string) => validationIssues.find(issue => issue.key === key)?.message;
   const fieldValidation = (key: string) => ({ 'data-validation-key': key, 'data-invalid': Boolean(fieldIssue(key)), 'aria-invalid': Boolean(fieldIssue(key)) || undefined, 'data-validation-message': fieldIssue(key) });
   useEffect(() => {
@@ -871,6 +884,30 @@ export default function App() {
     })();
     return () => controller.abort();
   }, [phaseProjectNumber, account?.homeAccountId]);
+  useEffect(() => {
+    setProjectTaskCatalog(null);
+    setProjectTaskError('');
+    setProjectTasksLoading(false);
+    if (!phaseProjectNumber || !account) return;
+    const controller = new AbortController();
+    setProjectTasksLoading(true);
+    void (async () => {
+      try {
+        const token = await accessToken();
+        const response = await fetch('/api/project-tasks?project=' + encodeURIComponent(phaseProjectNumber), {
+          headers: { Authorization: 'Bearer ' + token }, signal: controller.signal
+        });
+        if (!response.ok) throw new Error('Unable to load project tasks (HTTP ' + response.status + ').');
+        const tasks = await response.json() as ProjectTaskOption[];
+        if (!controller.signal.aborted) setProjectTaskCatalog({ project: phaseProjectNumber, tasks });
+      } catch (e) {
+        if (!controller.signal.aborted) setProjectTaskError(e instanceof Error ? e.message : 'Unable to load project tasks.');
+      } finally {
+        if (!controller.signal.aborted) setProjectTasksLoading(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [phaseProjectNumber, account?.homeAccountId]);
   const needsLocations = (draft ? draft.region : selected?.region) === 'SE';
   useEffect(() => {
     setLocationOptions([]);
@@ -989,13 +1026,13 @@ export default function App() {
     setProjectOptions([]);
     setProjectLookupError('');
     setProjectLookupLoading(false);
-    updateDraft(projectsByMode.current[mode]);
+    updateDraft({ ...projectsByMode.current[mode], phases: draft.phases.map(phase => ({ ...phase, task: null })) });
   };
   const chooseExistingProject = (project: ProjectOption | null) => {
     setProjectModeTouched(true);
     const values = { jobNumbers: project?.projectNumber ?? '', jobNames: project?.projectName ?? '' };
     projectsByMode.current.existing = values;
-    updateDraft(values);
+    updateDraft({ ...values, ...(draft && draft.jobNumbers !== values.jobNumbers ? { phases: draft.phases.map(phase => ({ ...phase, task: null })) } : {}) });
   };
   const changeNewProject = (changes: Partial<Pick<Packet, 'jobNumbers' | 'jobNames'>>) => {
     setProjectModeTouched(true);
@@ -1008,7 +1045,7 @@ export default function App() {
   const save = async (submitForApproval = true) => {
     if (!draft || saving || saveLock.current || resolvingSavedProject) return;
     setValidationAttempted(true);
-    const issues = validateChecklist(draft, regionOptions, differentApprover, projectMode, locationOptions, availablePhases);
+    const issues = validateChecklist(draft, regionOptions, differentApprover, projectMode, locationOptions, availablePhases, availableProjectTasks);
     if (issues.length) {
       const first = issues[0];
       setError(first.message);
@@ -1039,7 +1076,8 @@ export default function App() {
       techs: draft.techs ?? [],
       secondaryApprover: differentApprover ? draft.secondaryApprover ?? null : null,
       phases: draft.phases.map(p => ({
-        phaseId: p.phaseId, phase: p.phase, phaseOther: p.phase === OTHER_PHASE ? p.phaseOther?.trim() || null : null, dueDate: p.dueDate || null,
+        phaseId: p.phaseId, phase: p.phase, phaseOther: p.phase === OTHER_PHASE ? p.phaseOther?.trim() || null : null,
+        task: projectMode === 'existing' && p.phase !== OTHER_PHASE ? p.task?.trim() || null : null, dueDate: p.dueDate || null,
         tasks: p.tasks.map(t => ({ type: t.type, subType: t.subType, notes: t.notes }))
       }))
     });
@@ -1370,11 +1408,11 @@ export default function App() {
                 </div>
                 <div className="phase-card-body" id={'phase-content-' + p.phaseId}
                   hidden={collapsedPhaseIds.includes(p.phaseId)}>
-                  <div className="phase-top">
+                  <div className={'phase-top' + (projectMode === 'existing' && p.phase && p.phase !== OTHER_PHASE ? ' has-project-task' : '')}>
                     <div className="field" {...fieldValidation("phase-" + p.phaseId)}>
                       <label htmlFor={'phase-select-' + p.phaseId}>Phase *</label>
                       <select id={'phase-select-' + p.phaseId} value={p.phase}
-                        onChange={e => updatePhase(p.phaseId, { phase: e.target.value, phaseOther: e.target.value === OTHER_PHASE ? p.phaseOther ?? '' : null })}>
+                        onChange={e => updatePhase(p.phaseId, { phase: e.target.value, task: null, phaseOther: e.target.value === OTHER_PHASE ? p.phaseOther ?? '' : null })}>
                         <option value="">Select phase</option>
                         {p.phase && !availablePhases.includes(p.phase) && <option value={p.phase} disabled>{p.phase} (previous selection)</option>}
                         {availablePhases.map(option => <option key={option} value={option}>{option}</option>)}
@@ -1383,6 +1421,17 @@ export default function App() {
                       {projectMode === 'existing' && projectPhasesLoading && <span className="muted" role="status">Loading project phases…</span>}
                       {projectMode === 'existing' && projectPhaseError && <span className="region-field-error" role="alert">{projectPhaseError}</span>}
                     </div>
+                    {projectMode === 'existing' && p.phase && p.phase !== OTHER_PHASE && <div className="field project-task-field" {...fieldValidation('project-task-' + p.phaseId)}>
+                      <label htmlFor={'project-task-select-' + p.phaseId}>Task</label>
+                      <select id={'project-task-select-' + p.phaseId} value={p.task ?? ''}
+                        disabled={!projectTasksForPhase(p.phase, availableProjectTasks).length && !p.task}
+                        onChange={e => updatePhase(p.phaseId, { task: e.target.value || null })}>
+                        <option value="">{projectTasksLoading ? 'Loading tasks…' : projectTaskError ? 'Tasks unavailable' : projectTasksForPhase(p.phase, availableProjectTasks).length ? 'Select task (optional)' : 'No tasks available'}</option>
+                        {p.task && !projectTasksForPhase(p.phase, availableProjectTasks).includes(p.task) && <option value={p.task} disabled>{p.task} (previous selection)</option>}
+                        {projectTasksForPhase(p.phase, availableProjectTasks).map(option => <option key={option} value={option}>{option}</option>)}
+                      </select>
+                      {projectTaskError && <span className="region-field-error" role="alert">{projectTaskError}</span>}
+                    </div>}
                     <label className="field">Due date
                       <input type="date" value={p.dueDate} onChange={e => updatePhase(p.phaseId, { dueDate: e.target.value })}/>
                     </label>
@@ -1551,8 +1600,9 @@ export default function App() {
                       </div>
                     </div>
                     <div className="phase-card-body" id={'detail-phase-content-' + phase.phaseId} hidden={!expanded}>
-                      <div className="phase-top">
+                      <div className={'phase-top' + (phase.task ? ' has-project-task' : '')}>
                         <ReadOnlyField label="Phase" value={phaseDisplayName(phase)}/>
+                        {phase.task && <ReadOnlyField label="Task" value={phase.task}/>}
                         <ReadOnlyField label="Due date" value={phase.dueDate ? formatPhaseDate(phase.dueDate) : ''}/>
                       </div>
                       <div className="phase-task-section" aria-label={'Survey tasks for ' + (phase.phase || 'phase ' + phase.phaseId)}>
