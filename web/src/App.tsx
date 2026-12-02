@@ -87,6 +87,7 @@ function validateChecklist(draft: Packet, regions: { code: string }[], different
   if (!draft.phases.length) add('add-phase', 'Add at least one named phase.');
   for (const phase of draft.phases) {
     if (!availablePhases.includes(phase.phase)) add('phase-' + phase.phaseId, 'Select a phase from the available options.', phase.phaseId);
+    else if (phase.phase.length > 255) add('phase-' + phase.phaseId, 'The selected phase exceeds the 255-character storage limit.', phase.phaseId);
     if (phase.phase === OTHER_PHASE && (!phase.phaseOther?.trim() || phase.phaseOther.length > 255)) add('phase-other-' + phase.phaseId, 'Enter a custom phase name (up to 255 characters).', phase.phaseId);
     if (phase.tasks.length > 100) add('tasks-' + phase.phaseId, 'A phase can have at most 100 tasks.', phase.phaseId);
     for (const task of phase.tasks) {
@@ -621,8 +622,9 @@ export default function App() {
     Object.values(stagedAttachments).some(files => files.length) ||
     Object.values(queuedFileDeletes).some(files => files.length)));
   const phaseProjectNumber = draft && projectMode === 'existing' && !resolvingSavedProject ? draft.jobNumbers : '';
-  const availablePhases = [...new Set([...(projectMode === 'new' ? NEW_PROJECT_PHASES :
-    projectPhaseCatalog?.project === phaseProjectNumber ? projectPhaseCatalog.phases : []), OTHER_PHASE])];
+  const phaseCatalog = projectMode === 'new' ? NEW_PROJECT_PHASES :
+    projectPhaseCatalog && projectPhaseCatalog.project === phaseProjectNumber ? projectPhaseCatalog.phases : [];
+  const availablePhases = [...new Set(phaseCatalog.filter(option => option !== OTHER_PHASE)), OTHER_PHASE];
   const validationIssues = draft && validationAttempted ? validateChecklist(draft, regionOptions, differentApprover, projectMode, locationOptions, availablePhases) : [];
   const fieldIssue = (key: string) => validationIssues.find(issue => issue.key === key)?.message;
   const fieldValidation = (key: string) => ({ 'data-validation-key': key, 'data-invalid': Boolean(fieldIssue(key)), 'aria-invalid': Boolean(fieldIssue(key)) || undefined, 'data-validation-message': fieldIssue(key) });
