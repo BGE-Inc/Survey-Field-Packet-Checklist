@@ -44,7 +44,7 @@ The App Service API uses `ProjectSql__Database` (`bgeazrpowerappsDBDev` DEV, `bg
    }
    ```
 4. Immediately add **Response** with status **202** and a small body such as `{"accepted":true}`. Place this **before** the long-running approval. All actions after Response continue executing; the C# caller doesn't wait for the approver.
-5. Add a **Condition** asserting `eventType` equals `ChecklistSubmitted`. If not, terminate the run. The C# code sends only this event.
+5. If validating `eventType`, accept either `New` (initial submission) or `Update` (resubmission from Pending Changes). The backend derives this from the previous SQL status in the atomic dispatch claim. Save Changes Only does not trigger this flow. Update any existing `ChecklistSubmitted` conditions before deploying the new backend.
 6. Add **SQL Server – Get row (V2)** using:
    - Server: `bgeazrpowerapps.database.windows.net`
    - Database: **Power Platform solution environment variable `SurveySqlDatabase`** (Text): DEV current value `bgeazrpowerappsDBDev`; PROD current value `bgeazrpowerappsDB`. In the Database selector choose **Enter custom value**, then insert the environment variable.
@@ -105,3 +105,5 @@ On save, the API validates the checklist and takes SQL locks. It identifies the 
 SQL rolls back if document cleanup fails; SharePoint and SQL do not share a transaction, so files already deleted may remain in the SharePoint recycle bin. Retrying the save removes any remaining matching documents. Cancelling after a failed or interrupted save cannot restore files already deleted. An administrator can review/recover files via the SharePoint recycle bin subject to retention policies. 
 
 DEV test cases: cancel before save; delete with Save Changes; delete with Resubmit for Approval; retain another phase's files; reject deletion of the last phase; simulate a Graph failure and retry; verify the original requester's authorization and stale unconfirmed phase deletion rejection.
+
+Verify the trigger body contains `eventType: New` on the initial submission and `eventType: Update` when a rejected checklist is resubmitted. Both use the same checklist ID and a fresh dispatch ID for each approval cycle.
