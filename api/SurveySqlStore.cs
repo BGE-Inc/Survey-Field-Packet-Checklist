@@ -316,7 +316,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         await connection.OpenAsync(ct);
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = """
-            SELECT p.PhaseID, p.Phase, p.DueDate, p.Tasks
+            SELECT p.PhaseID, p.Phase, p.DueDate, p.Tasks, p.PhaseOther
             FROM dbo.Survey_FieldPacketPhases AS p
             WHERE p.ParentID = @ParentID
             ORDER BY p.PhaseID
@@ -335,7 +335,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             phases.Add(new SurveyPhase(
                 reader.GetInt32(0), DbString(reader, 1) ?? "",
                 reader.IsDBNull(2) ? "" : reader.GetDateTime(2).ToString("yyyy-MM-dd"),
-                tasks));
+                tasks, DbString(reader, 4)));
         }
         return new { items = phases, count = phases.Count, readOnly = true };
     }
@@ -396,6 +396,30 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
         while (await reader.ReadAsync(ct))
             regions.Add(new { code = reader.GetString(0), name = reader.GetString(1) });
         return regions;
+    }
+
+    // PhaseSummary is the source of actual project phases. Keep the catalog
+    // code separate from the checklist's internal logical PhaseID and SQL row ID.
+    public async Task<object> ReadProjectPhases(string? project, CancellationToken ct)
+    {
+        var number = project?.Trim();
+        if (string.IsNullOrWhiteSpace(number) || number.Length > 50)
+            throw new ArgumentException("A valid project number is required.");
+        await using var connection = Connection();
+        await connection.OpenAsync(ct);
+        await using var command = new SqlCommand("""
+            SELECT DISTINCT LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Phase]))) AS Phase
+            FROM [dbo].[PhaseSummary]
+            WHERE [Project] = @Project
+              AND NULLIF(LTRIM(RTRIM(CONVERT(NVARCHAR(255), [Phase]))), '') IS NOT NULL
+            ORDER BY Phase
+            """, connection);
+        command.Parameters.Add("@Project", SqlDbType.NVarChar, 50).Value = number;
+        var phases = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            phases.Add(reader.GetString(0));
+        return phases;
     }
 
     public async Task<object> ReadLocations(CancellationToken ct)
@@ -520,6 +544,9 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
             input.Phases.Any(phase => phase.PhaseId <= 0 ||
                 string.IsNullOrWhiteSpace(phase.Phase) || phase.Phase.Length > 255))
             throw new ArgumentException("At least one named phase is required.");
+        if (input.Phases.Any(phase => (phase.PhaseOther?.Length ?? 0) > 255 ||
+            (string.Equals(phase.Phase.Trim(), "Other", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(phase.PhaseOther))))
+            throw new ArgumentException("Enter a custom phase name (up to 255 characters) when Other is selected.");
         if (input.Phases.Select(phase => phase.PhaseId).Distinct().Count() != input.Phases.Count)
             throw new ArgumentException("Phase numbers must be unique.");
         if (input.Phases.Any(phase => (phase.Tasks?.Count ?? 0) > 100 ||
@@ -639,16 +666,18 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
                 var exists = oldPhases.TryGetValue(phase.PhaseId, out var phaseRowId);
                 cmd.CommandText = exists ? """
                     UPDATE dbo.Survey_FieldPacketPhases
-                    SET Phase = @Phase, DueDate = @DueDate, Tasks = @Tasks,
+                    SET Phase = @Phase, PhaseOther = @PhaseOther, DueDate = @DueDate, Tasks = @Tasks,
                         ModifiedByNumber = @Actor, ModifiedAtUtc = SYSUTCDATETIME()
                     WHERE ID = @RowID AND ParentID = @ParentID
                     """ : """
                     INSERT dbo.Survey_FieldPacketPhases
-                        (ParentID, PhaseID, Phase, DueDate, Tasks, CreatedByNumber, ModifiedByNumber)
-                    VALUES (@ParentID, @PhaseID, @Phase, @DueDate, @Tasks, @Actor, @Actor)
+                        (ParentID, PhaseID, Phase, PhaseOther, DueDate, Tasks, CreatedByNumber, ModifiedByNumber)
+                    VALUES (@ParentID, @PhaseID, @Phase, @PhaseOther, @DueDate, @Tasks, @Actor, @Actor)
                     """;
                 cmd.Parameters.Add("@ParentID", SqlDbType.Int).Value = savedId;
                 cmd.Parameters.Add("@Phase", SqlDbType.NVarChar, 255).Value = phase.Phase.Trim();
+                cmd.Parameters.Add("@PhaseOther", SqlDbType.NVarChar, 255).Value =
+                    string.Equals(phase.Phase.Trim(), "Other", StringComparison.OrdinalIgnoreCase) ? Db(phase.PhaseOther) : DBNull.Value;
                 cmd.Parameters.Add("@Tasks", SqlDbType.NVarChar, -1).Value = tasks;
                 cmd.Parameters.Add("@Actor", SqlDbType.NVarChar, 50).Value = actor;
                 object dueDate = DBNull.Value;
@@ -714,7 +743,7 @@ sealed class SurveySqlStore(IConfiguration config, IHttpContextAccessor contextA
 
 sealed record SurveyPerson(int Id, string Number, string DisplayName, string Email);
 sealed record SurveyTask(string Id, string Type, string SubType, string Notes);
-sealed record SurveyPhase(int PhaseId, string Phase, string DueDate, SurveyTask[] Tasks);
+sealed record SurveyPhase(int PhaseId, string Phase, string DueDate, SurveyTask[] Tasks, string? PhaseOther = null);
 sealed record SurveyPacket(int Id, string JobNames, string JobNumbers, string Status,
     string CreatedBy, string SiteAccess, string Comments,
     SurveyPerson? ProjectManager, SurveyPerson[] Techs, SurveyPerson? SecondaryApprover,
