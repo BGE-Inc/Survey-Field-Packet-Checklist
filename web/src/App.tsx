@@ -1371,7 +1371,7 @@ export default function App() {
                 </div>
                 <div className="phase-card-body" id={'phase-content-' + p.phaseId}
                   hidden={collapsedPhaseIds.includes(p.phaseId)}>
-                  <div className={'phase-top' + (projectMode === 'existing' && p.phase && p.phase !== OTHER_PHASE ? ' has-project-task' : '')}>
+                  <div className={'phase-top' + (p.phase === OTHER_PHASE || (projectMode === 'existing' && p.phase) ? ' has-project-task' : '')}>
                     <div className="field" {...fieldValidation("phase-" + p.phaseId)}>
                       <CatalogCombo label="Phase *" value={phaseWaitingForProject || resolvingSavedProject ? '' : p.phase}
                         options={availablePhases} placeholder={phasePlaceholder}
@@ -1388,13 +1388,13 @@ export default function App() {
                         onChange={task => updatePhase(p.phaseId, { task: task || null })}/>
                       {projectTaskError && <span className="region-field-error" role="alert">{projectTaskError}</span>}
                     </div>}
+                    {p.phase === OTHER_PHASE && <label className="field" {...fieldValidation("phase-other-" + p.phaseId)}>Other Phase *
+                      <input value={p.phaseOther ?? ''} maxLength={255} onChange={e => updatePhase(p.phaseId, { phaseOther: e.target.value })} placeholder="Enter phase name"/>
+                    </label>}
                     <label className="field">Due date
                       <input type="date" value={p.dueDate} onChange={e => updatePhase(p.phaseId, { dueDate: e.target.value })}/>
                     </label>
                   </div>
-                  {p.phase === OTHER_PHASE && <label className="field" {...fieldValidation("phase-other-" + p.phaseId)}>Other Phase *
-                    <input value={p.phaseOther ?? ''} maxLength={255} onChange={e => updatePhase(p.phaseId, { phaseOther: e.target.value })} placeholder="Enter phase name"/>
-                  </label>}
                   <div className="phase-task-section">
                     <div className="phase-task-header">
                       <div className="phase-task-title">
