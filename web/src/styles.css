@@ -987,3 +987,22 @@ button.approval-notice-dismiss:not(.item):hover{background:#0000000d}
 .attachment-loading-copy > span{color:#605e5c}
 @keyframes attachment-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.attachment-loading-spinner{animation:none}}
+
+/* Blocking save feedback uses the native modal top layer, above all pickers. */
+dialog.save-operation-dialog{
+  position:fixed;inset:0;margin:auto;width:min(420px,calc(100% - 32px));
+  max-width:none;max-height:calc(100% - 32px);box-sizing:border-box;
+  padding:0;border:1px solid #e9e2ec;border-radius:10px;
+  background:#fff;color:#242424;box-shadow:0 12px 40px #24202a38;
+}
+dialog.save-operation-dialog::backdrop{background:rgba(36,32,42,.36)}
+.save-operation-content{
+  display:flex;flex-direction:column;align-items:center;gap:12px;
+  padding:30px 24px;text-align:center;overflow-wrap:anywhere;
+}
+.save-operation-content .save-operation-spinner{width:42px;height:42px;border-width:4px}
+.save-operation-content h2{margin:2px 0 0;font-size:19px;line-height:1.3}
+.save-operation-content h2:focus{outline:none}
+.save-operation-progress{margin:0;font-size:14px;line-height:1.5;color:#46364b}
+.save-operation-hint{margin:4px 0 0;font-size:12px;line-height:1.4;color:#605e5c}
+body:has(dialog.save-operation-dialog[open]){overflow:hidden}
