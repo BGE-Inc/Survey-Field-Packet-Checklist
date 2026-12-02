@@ -619,7 +619,7 @@ function SurveyTaskChecklist({ phase, catalog, onChange, fieldValidation }: {
     ({ id: crypto.randomUUID(), type, subType, notes });
   const addType = () => {
     if (phase.tasks.length >= 100 || groups.some(group => !group.type)) return;
-    setCollapsed(current => current.filter(type => type !== ''));
+    setCollapsed(groups.map(group => group.type));
     onChange([...phase.tasks, newRow('')]);
   };
   const updateNotes = (id: string, notes: string) =>
@@ -682,7 +682,7 @@ function SurveyTaskChecklist({ phase, catalog, onChange, fieldValidation }: {
             onClick={() => setCollapsed(current => expanded ? [...current, type] : current.filter(item => item !== type))}>
             <span className="survey-type-heading-copy">
               <strong>{type || 'New survey type'}</strong>
-              <span>{count ? count + (count === 1 ? ' subtype selected' : ' subtypes selected') : 'No subtypes selected'}</span>
+              <span>{count ? count + (count === 1 ? ' subtype selected' : ' subtypes selected') : type ? 'Type only · No subtypes selected' : 'Choose a survey type'}</span>
             </span>
             <span aria-hidden="true">{expanded ? '▴' : '▾'}</span>
           </button>
@@ -738,7 +738,7 @@ function ReadOnlySurveyTasks({ phase }: { phase: Phase }) {
       <section className="survey-type-card" key={type}>
         <div className="survey-type-heading readonly-survey-type-heading">
           <strong>{type || 'Survey type not specified'}</strong>
-          <span>{rows.filter(row => row.subType).length} selected</span>
+          <span>{new Set(rows.map(row => row.subType).filter(Boolean)).size} subtypes selected</span>
         </div>
         <div className="survey-subtype-list readonly-survey-subtypes">
           {rows.map(row => <div className="survey-subtype-option" key={row.id}>
