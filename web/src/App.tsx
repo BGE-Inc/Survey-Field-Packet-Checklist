@@ -58,6 +58,21 @@ function PhaseSummary({ phase, attachmentCount }: { phase: Phase; attachmentCoun
   </span>;
 }
 
+// Display saved values using the editor's field spacing without implying editability.
+function ReadOnlyField({ label, value, chips = false, multiline = false }: {
+  label: string; value?: string | string[] | null; chips?: boolean; multiline?: boolean;
+}) {
+  const values = (Array.isArray(value) ? value : [value ?? '']).filter(item => item.trim());
+  return <div className="field readonly-field">
+    <span className="readonly-field-label">{label}</span>
+    <div className={'readonly-field-value' + (multiline ? ' readonly-multiline' : '') + (chips ? ' readonly-chips' : '')}>
+      {!values.length ? <span className="readonly-empty-value">Not specified</span> :
+        chips ? values.map((item, index) => <span className="picker-chip readonly-chip" key={index}>{item}</span>) :
+          values.join(', ')}
+    </div>
+  </div>;
+}
+
 function PeoplePicker({ label, multiple = false, value, onChange, token }: { label: string; multiple?: boolean; value: Person[]; onChange: (people: Person[]) => void; token: () => Promise<string> }) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
@@ -306,12 +321,15 @@ function ReadOnlyPhaseAttachments({ packetId, phaseId, token, onCount }: {
     void load();
     return () => controller.abort();
   }, [packetId, phaseId]);
-  return <div className="phase-readonly-attachments">
+  return <div className="phase-attachments readonly-phase-attachments">
     <strong>Attachments</strong>
     {state === 'loading' ? <span className="muted">Loading attachments…</span> :
       state === 'error' ? <span role="alert" className="muted">Could not load attachments.</span> :
       files.length ? files.map(file =>
-        <a key={file.id} href={file.url} target="_blank" rel="noopener noreferrer">{file.name}</a>) :
+        <div key={file.id} className="phase-attachment-file">
+          <a href={file.url} target="_blank" rel="noopener noreferrer">{file.name}</a>
+          {file.size > 0 && <span className="muted">{file.size >= 1024 * 1024 ? (file.size / (1024 * 1024)).toFixed(1) + ' MB' : Math.max(1, Math.ceil(file.size / 1024)) + ' KB'}</span>}
+        </div>) :
         <span className="muted">No attachments</span>}
   </div>;
 }
@@ -735,7 +753,7 @@ export default function App() {
     return () => controller.abort();
   }, [draft !== null, account?.homeAccountId, taskOptionsReload]);
   useEffect(() => {
-    if (!draft || !account) return;
+    if ((!draft && !selected) || !account) return;
     const controller = new AbortController();
     const loadRegions = async () => {
       try {
@@ -763,7 +781,7 @@ export default function App() {
     };
     void loadRegions();
     return () => controller.abort();
-  }, [draft !== null, account?.homeAccountId]);
+  }, [Boolean(draft || selected), account?.homeAccountId]);
   const addSurveyTask = (phaseId: number) => {
     const task: SurveyTask = { id: crypto.randomUUID(), type: '', subType: '', notes: '' };
     setDraft(current => current ? {
@@ -1071,7 +1089,7 @@ export default function App() {
 
   return <>
     <header className="app-header"><div className="brand"><span className="brand-mark">▦</span><span>Survey Field Packet Checklist</span></div><span>{account?.username ?? 'Microsoft sign-in required'}</span></header>
-    <main className={account && draft ? 'page page-editor' : account && !selected ? 'page page-home' : 'page'}>
+    <main className={account && draft ? 'page page-editor' : account && selected ? 'page page-editor page-readonly' : account ? 'page page-home' : 'page'}>
       {!account ? <section className="panel"><h1>Survey Field Packet Checklist</h1><p>Sign in to view survey checklists from Azure SQL.</p><button onClick={() => void instance.loginRedirect({ scopes })}>Sign in with Microsoft</button></section> : <>
         {error && <p role="alert" style={{ color: '#b42318' }}>{error}</p>}
         {approvalNotice && !draft && <p role="status" className="approval-notice">{approvalNotice}</p>}
@@ -1317,69 +1335,74 @@ export default function App() {
         </> : <>
           <div className="toolbar editor-heading">
             <button type="button" onClick={() => { openRequest.current++; setSelected(null); setError(''); }}>← Back to checklists</button>
-            <h1>Field Packet #{selected.id}</h1>
+            <h1>Checklist #{selected.id}</h1>
             <StatusBadge status={selected.status}/>
             <span className="muted checklist-readonly-note">Read-only · Editing is available only when status is Pending Changes</span>
           </div>
           <div className="form packet-detail">
-            <section className="panel"><h2>General Information</h2>
-              <p><strong>Job Name:</strong> {selected.jobNames}</p>
-              <p><strong>Project Number:</strong> {selected.jobNumbers}</p>
-              <p><strong>Region:</strong> {selected.region || 'Not assigned'}</p>
-              <p><strong>Status:</strong> {selected.status}</p>
-              <p><strong>Created By:</strong> {selected.createdBy || 'Not available'}</p>
-              <p><strong>Project Manager:</strong> {selected.projectManager?.displayName || 'Not specified'}</p>
-              <p><strong>Approver:</strong> {selected.secondaryApprover?.displayName || selected.projectManager?.displayName || 'Not specified'}</p>
-              <p><strong>Techs:</strong> {selected.techs?.map(person => person.displayName).join(', ') || 'Not specified'}</p>
-              <p><strong>Site Access:</strong> {selected.siteAccess || 'Not specified'}</p>
-              <p><strong>Comments:</strong> {selected.comments || 'None'}</p>
-            </section>
-            <section className="panel phase-panel detail-phase-panel">
-              <div className="detail-phase-heading">
-                <h2>Phases</h2>
-                <span className="phase-total-count">{detailLoaded ? selected.phases.length : '…'}</span>
+            <section className="panel general-info-panel">
+              <h2>General Information</h2>
+              <div className="general-info-scroll" role="region" aria-label="Saved general information" tabIndex={0}>
+                <ReadOnlyField label="Job Name" value={selected.jobNames}/>
+                <ReadOnlyField label="Project Number" value={selected.jobNumbers}/>
+                <ReadOnlyField label="Region" value={selected.region && (regionOptions.find(option => option.code === selected.region)
+                  ? selected.region + ' — ' + regionOptions.find(option => option.code === selected.region)?.name : selected.region)} chips/>
+                <ReadOnlyField label="Project Manager" value={selected.projectManager?.displayName} chips/>
+                <ReadOnlyField label="Approver" value={selected.secondaryApprover?.displayName || selected.projectManager?.displayName} chips/>
+                <ReadOnlyField label="Techs" value={selected.techs?.map(person => person.displayName)} chips/>
+                <ReadOnlyField label="Site Access" value={selected.siteAccess} multiline/>
+                <ReadOnlyField label="Comments" value={selected.comments} multiline/>
+                <ReadOnlyField label="Created By" value={selected.createdBy}/>
               </div>
-              <div className="detail-phase-list" role="region" aria-label="Saved checklist phases" tabIndex={0}>
+            </section>
+            <section className="panel phase-panel">
+              <div className="toolbar phase-panel-heading">
+                <div className="phase-panel-title">
+                  <h2>Phases</h2>
+                  <span className="phase-total-count">{detailLoaded ? selected.phases.length : '…'}</span>
+                </div>
+              </div>
+              <div className="phase-scroll-area" role="region" aria-label="Saved checklist phases" tabIndex={0}>
                 {!detailLoaded && <p className="muted">Loading saved phases from SQL…</p>}
-                {detailLoaded && selected.phases.length === 0 &&
-                  <div className="detail-phase-empty">No phases have been added to this checklist.</div>}
-                {detailLoaded && selected.phases.map(phase =>
-                  <div key={phase.phaseId} className={'detail-phase-card' +
-                    (expandedDetailPhaseIds.includes(phase.phaseId) ? ' is-expanded' : '')}>
-                    <button type="button" className="detail-phase-summary"
-                      aria-expanded={expandedDetailPhaseIds.includes(phase.phaseId)}
-                      aria-controls={'detail-phase-content-' + phase.phaseId}
-                      onClick={() => setExpandedDetailPhaseIds(current =>
-                        current.includes(phase.phaseId)
-                          ? current.filter(id => id !== phase.phaseId)
-                          : [...current, phase.phaseId])}>
-                      <span className="phase-index" aria-hidden="true">{String(phase.phaseId).padStart(2, '0')}</span>
-                      <span className="detail-phase-summary-text">
-                        <strong>{phase.phase || 'Unnamed phase'}</strong>
-                        <small><PhaseSummary phase={phase} attachmentCount={attachmentCounts[phase.phaseId]}/></small>
-                      </span>
-                      <span className="detail-phase-chevron" aria-hidden="true">⌄</span>
-                    </button>
-                    <div className="detail-phase-body" id={'detail-phase-content-' + phase.phaseId} hidden={!expandedDetailPhaseIds.includes(phase.phaseId)}>
-                      <section className="detail-phase-section" aria-label={'Survey tasks for ' + (phase.phase || 'phase ' + phase.phaseId)}>
-                        <div className="detail-phase-section-heading">
-                          <h3>Survey tasks</h3>
-                          <span>{phase.tasks.length} {phase.tasks.length === 1 ? 'item' : 'items'}</span>
+                {detailLoaded && selected.phases.length === 0 && <p className="muted">No phases have been added to this checklist.</p>}
+                {detailLoaded && selected.phases.map(phase => {
+                  const expanded = expandedDetailPhaseIds.includes(phase.phaseId);
+                  const toggle = () => setExpandedDetailPhaseIds(current => current.includes(phase.phaseId) ? [] : [phase.phaseId]);
+                  return <div key={phase.phaseId} className={'phase phase-card' + (expanded ? '' : ' phase-card-collapsed')}>
+                    <div className="phase-card-header">
+                      <div className="phase-index" aria-hidden="true">{String(phase.phaseId).padStart(2, '0')}</div>
+                      <button type="button" className="phase-card-toggle" aria-expanded={expanded}
+                        aria-controls={'detail-phase-content-' + phase.phaseId} onClick={toggle}>
+                        <span className="phase-card-name">{phase.phase || 'Untitled phase'}</span>
+                        <span className="phase-card-summary"><PhaseSummary phase={phase} attachmentCount={attachmentCounts[phase.phaseId]}/></span>
+                      </button>
+                      <div className="phase-card-tools">
+                        <button type="button" className="phase-card-collapse-button"
+                          aria-label={(expanded ? 'Collapse' : 'Expand') + ' phase ' + phase.phaseId}
+                          aria-expanded={expanded} aria-controls={'detail-phase-content-' + phase.phaseId} onClick={toggle}>
+                          <span aria-hidden="true">{expanded ? '▴' : '▾'}</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div className="phase-card-body" id={'detail-phase-content-' + phase.phaseId} hidden={!expanded}>
+                      <div className="phase-top">
+                        <ReadOnlyField label="Phase name" value={phase.phase}/>
+                        <ReadOnlyField label="Due date" value={phase.dueDate ? formatPhaseDate(phase.dueDate) : ''}/>
+                      </div>
+                      <div className="phase-task-section" aria-label={'Survey tasks for ' + (phase.phase || 'phase ' + phase.phaseId)}>
+                        <div className="phase-task-header">
+                          <div className="phase-task-title"><h3>Survey tasks</h3></div>
                         </div>
-                        {phase.tasks.length ? <div className="detail-task-list">
-                          {phase.tasks.map((task, taskIndex) => <div className="detail-task-item" key={task.id}>
-                            <div className="detail-task-number">{taskIndex + 1}</div>
-                            <div className="detail-task-content">
-                              <strong>{task.type}</strong>
-                              {task.subType && <span className="detail-task-subtype">{task.subType}</span>}
-                              {task.notes && <div className="detail-task-note"><span>Notes</span>{task.notes}</div>}
-                            </div>
-                          </div>)}
-                        </div> : <p className="muted">No survey tasks have been added.</p>}
-                      </section>
+                        {phase.tasks.length ? phase.tasks.map(task => <div className="phase-task-row readonly-task-row" key={task.id}>
+                          <ReadOnlyField label="Type" value={task.type} chips/>
+                          <ReadOnlyField label="Sub Type" value={task.subType} chips/>
+                          <div className="readonly-task-notes"><ReadOnlyField label="Notes" value={task.notes}/></div>
+                        </div>) : <div className="phase-task-empty">No survey tasks have been added.</div>}
+                      </div>
                       <ReadOnlyPhaseAttachments packetId={selected.id} phaseId={phase.phaseId} token={accessToken} onCount={reportAttachmentCount}/>
                     </div>
-                  </div>)}
+                  </div>;
+                })}
               </div>
             </section>
           </div>
