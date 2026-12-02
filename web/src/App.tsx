@@ -1083,7 +1083,12 @@ export default function App() {
     setProjectOptions([]);
     setProjectLookupError('');
     setProjectLookupLoading(false);
-    updateDraft({ ...projectsByMode.current[mode], phases: draft.phases.map(phase => ({ ...phase, task: null })) });
+    // Project types have different phase catalogs. Clear only the draft
+    // selections, preserving phase IDs, due dates, survey tasks and file queues.
+    updateDraft({
+      ...projectsByMode.current[mode],
+      phases: draft.phases.map(phase => ({ ...phase, phase: '', phaseOther: null, task: null }))
+    });
   };
   const chooseExistingProject = (project: ProjectOption | null) => {
     setProjectModeTouched(true);
