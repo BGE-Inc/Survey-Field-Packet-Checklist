@@ -925,3 +925,13 @@ button.phase-card-delete:not(.item):hover{background:#fbecec;color:#b42318}
 .page-editor .form .phase-top select.phase-select-placeholder{color:#716e73}
 .page-editor .form .phase-top select:disabled{background:#f5f4f6;color:#716e73;cursor:not-allowed;opacity:1}
 .page-editor .form .phase-top select option{color:#242424}
+
+/* Explicit clear actions keep the dropdown placeholders non-selectable. */
+.page-editor .form .phase-select-with-clear{display:flex;align-items:stretch;gap:4px;min-width:0}
+.page-editor .form .phase-select-with-clear select{flex:1 1 0;min-width:0;width:0}
+.page-editor .form button.phase-selection-clear:not(.item){
+  flex:0 0 30px;width:30px;min-height:36px;padding:0;
+  display:grid;place-items:center;background:transparent;color:#605e5c;
+  border:1px solid #d2cdd5;border-radius:4px;font-size:19px;font-weight:400;
+}
+.page-editor .form button.phase-selection-clear:not(.item):hover{background:#f0e9f3;color:#742774;border-color:#bca6c2}
