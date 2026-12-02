@@ -190,6 +190,32 @@ sealed partial class SurveySqlStore
         // than creating a duplicate. Updating cannot transfer an assignment
         // to another employee; deactivate and create a new assignment instead.
         var targetId = id ?? matchingId;
+
+        // Protect the last active Global Admin before attempting a downgrade
+        // or deactivation. The exclusive table lock above makes this check
+        // safe even when two administrators try to revoke access concurrently.
+        if (targetId.HasValue && (role != "GlobalAdmin" || !input.IsActive))
+        {
+            await using var protectedAssignment = new SqlCommand("""
+                SELECT 1
+                FROM dbo.Survey_FieldPacketAdmins AS currentAdmin
+                WHERE currentAdmin.ID = @ID
+                  AND currentAdmin.[Role] = 'GlobalAdmin'
+                  AND currentAdmin.IsActive = 1
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dbo.Survey_FieldPacketAdmins AS otherAdmin
+                      WHERE otherAdmin.[Role] = 'GlobalAdmin'
+                        AND otherAdmin.IsActive = 1
+                        AND otherAdmin.EmployeeNumber <> currentAdmin.EmployeeNumber
+                  )
+                """, connection, tx);
+            protectedAssignment.Parameters.Add("@ID", SqlDbType.Int).Value = targetId.Value;
+            if (await protectedAssignment.ExecuteScalarAsync(ct) is not null)
+                throw new SurveyAdminConflictException(
+                    "The last active Global Admin cannot be deactivated or changed to another role. " +
+                    "Add or activate another Global Admin first.");
+        }
+
         await using var save = new SqlCommand(targetId.HasValue ? """
             UPDATE dbo.Survey_FieldPacketAdmins
             SET [Role] = @Role, Region = @Region, IsActive = @Active,
@@ -217,7 +243,7 @@ sealed partial class SurveySqlStore
             WHERE [Role] = 'GlobalAdmin' AND IsActive = 1
             """, connection, tx);
         if (Convert.ToInt32(await remaining.ExecuteScalarAsync(ct)) < 1)
-            throw new SurveyAdminConflictException("At least one active Global Admin must remain.");
+            throw new SurveyAdminConflictException("At least one active Global Admin must remain. Add or activate another Global Admin first.");
         await tx.CommitAsync(ct);
         return new { id = targetId ?? result, saved = true };
     }

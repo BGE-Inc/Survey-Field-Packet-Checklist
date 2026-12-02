@@ -799,6 +799,16 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
   const [role, setRole] = useState('RegionAdmin');
   const [region, setRegion] = useState('');
   const [active, setActive] = useState(true);
+  const activeGlobalAdminCount = new Set(rows
+    .filter(row => row.isActive && row.role === 'GlobalAdmin')
+    .map(row => row.employeeNumber.trim().toLowerCase())).size;
+  const isProtected = (row: AdminAssignment) =>
+    row.isActive && row.role === 'GlobalAdmin' && activeGlobalAdminCount <= 1;
+  // Re-evaluate against the latest list in case permissions changed while
+  // the edit form was open. The API independently enforces this rule.
+  const currentEditing = editing ? rows.find(row => row.id === editing.id) : undefined;
+  const editingProtected = Boolean(currentEditing && isProtected(currentEditing));
+  const protectedMessage = 'The last active Global Admin is protected. Add or activate another Global Admin before changing this assignment.';
   const request = async (path: string, init?: RequestInit) => {
     const response = await fetch(path, { ...init, cache: 'no-store',
       headers: { Authorization: 'Bearer ' + await token(), 'Content-Type': 'application/json' } });
@@ -816,10 +826,14 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
   };
   useEffect(() => { void load(); }, []);
   const start = (row: AdminAssignment | null) => {
+    if (row && isProtected(row)) { setError(protectedMessage); return; }
     setEditing(row); setPerson([]); setRole(row?.role ?? 'RegionAdmin');
     setRegion(row?.region ?? ''); setActive(row?.isActive ?? true); setFormOpen(true); setError('');
   };
   const save = async () => {
+    if (loading || busy) return;
+    if (editingProtected) { setError(protectedMessage); return; }
+    if (editing && !currentEditing) { setError('Refresh the administrator list and reopen the assignment before saving.'); return; }
     const employeeNumber = editing?.employeeNumber ?? person[0]?.number;
     if (!employeeNumber || (role === 'RegionAdmin' && !region)) {
       setError('Select an employee and, for Regional Admin, a region.'); return;
@@ -838,10 +852,12 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
   return <>
     <div className="toolbar home-toolbar"><div><button className="home-secondary-button" onClick={onBack}>← Back to checklists</button><h1>Administrator Management</h1><p>Manage administrator roles and region assignments.</p></div>
       <div className="toolbar"><button onClick={() => start(null)} disabled={busy || loading}>+ Add Admin</button><button className="home-secondary-button" onClick={() => { onChanged(); void load(); }} disabled={busy || loading}>Refresh</button></div></div>
-    <section className="panel"><div className="toolbar"><strong>{rows.filter(row => row.isActive && row.role === 'GlobalAdmin').length} active Global Admin assignments</strong><span>{rows.filter(row => row.isActive && row.role === 'RegionAdmin').length} active Regional Admin assignments</span></div></section>
+    <section className="panel"><div className="toolbar"><strong>{activeGlobalAdminCount} active Global {activeGlobalAdminCount === 1 ? 'Admin' : 'Admins'}</strong><span>{rows.filter(row => row.isActive && row.role === 'RegionAdmin').length} active Regional Admin assignments</span></div>
+      {!loading && activeGlobalAdminCount === 1 && <p className="muted" role="status">{protectedMessage}</p>}
+    </section>
     {error && <p className="gallery-error" role="alert">{error}</p>}
     {formOpen && <section className="panel"><h2>{editing ? 'Edit administrator assignment' : 'Add administrator assignment'}</h2>
-      <fieldset disabled={busy} style={{ border: 0, padding: 0, margin: 0 }}>
+      <fieldset disabled={busy || loading || editingProtected} style={{ border: 0, padding: 0, margin: 0 }}>
         {editing ? <p><strong>{editing.displayName}</strong> · {editing.employeeNumber}</p> : <PeoplePicker label="Employee" value={person} onChange={setPerson} token={token}/>}
         <label className="field">Role<select value={role} onChange={event => setRole(event.target.value)}><option value="RegionAdmin">Regional Admin</option><option value="GlobalAdmin">Global Admin</option></select></label>
         {role === 'RegionAdmin' && <label className="field">Region<select value={region}
@@ -852,11 +868,13 @@ function AdminManagement({ token, regions, regionsLoading, regionsError, onBack,
         <label><input type="checkbox" checked={active} onChange={event => setActive(event.target.checked)}/> Active assignment</label>
         <p className="muted">Add a separate assignment for each region. Deactivate an assignment to revoke access.</p>
       </fieldset>
-      <div className="toolbar"><button disabled={busy || (role === 'RegionAdmin' && (regionsLoading || !regions.some(r => r.code === region)))} onClick={() => void save()}>{busy ? 'Saving…' : 'Save assignment'}</button><button className="home-secondary-button" disabled={busy} onClick={() => setFormOpen(false)}>Cancel</button></div>
+      <div className="toolbar"><button disabled={busy || loading || editingProtected || Boolean(editing && !currentEditing) || (role === 'RegionAdmin' && (regionsLoading || !regions.some(r => r.code === region)))} onClick={() => void save()}>{busy ? 'Saving…' : 'Save assignment'}</button><button className="home-secondary-button" disabled={busy} onClick={() => setFormOpen(false)}>Cancel</button></div>
     </section>}
     <section className="panel"><label className="field">Search administrators<input value={search} onChange={event => setSearch(event.target.value)} placeholder="Employee, number or region"/></label>
       {loading ? <p role="status">Loading administrators…</p> : <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}><thead><tr>{['Employee','Role','Region','Status','Action'].map(title => <th key={title} style={{ padding: '12px 8px' }}>{title}</th>)}</tr></thead><tbody>
-        {filtered.map(row => <tr key={row.id} style={{ borderTop: '1px solid #dce3ea' }}><td style={{ padding: '12px 8px' }}><strong>{row.displayName}</strong><div className="muted">{row.employeeNumber}</div></td><td>{row.role === 'GlobalAdmin' ? 'Global Admin' : 'Regional Admin'}</td><td>{row.region ?? 'All regions'}</td><td>{row.isActive ? 'Active' : 'Inactive'}</td><td><button className="home-secondary-button" disabled={busy} onClick={() => start(row)}>Edit</button></td></tr>)}
+        {filtered.map(row => <tr key={row.id} style={{ borderTop: '1px solid #dce3ea' }}><td style={{ padding: '12px 8px' }}><strong>{row.displayName}</strong><div className="muted">{row.employeeNumber}</div></td><td>{row.role === 'GlobalAdmin' ? 'Global Admin' : 'Regional Admin'}</td><td>{row.region ?? 'All regions'}</td><td>{row.isActive ? 'Active' : 'Inactive'}</td><td>{isProtected(row)
+          ? <span className="muted" title={protectedMessage}>Protected</span>
+          : <button className="home-secondary-button" disabled={busy || loading} onClick={() => start(row)}>Edit</button>}</td></tr>)}
       </tbody></table>{filtered.length === 0 && <p>No matching administrator assignments.</p>}</div>}
     </section>
   </>;
