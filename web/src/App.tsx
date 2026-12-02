@@ -822,7 +822,7 @@ export default function App() {
       } finally { if (!controller.signal.aborted) setProjectLookupLoading(false); }
     }, 300);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [draft !== null, projectQuery, projectMode, account?.homeAccountId]);
+  }, [draft !== null, projectQuery, projectMode, account?.homeAccountId, resetRevision]);
   // Resolve the saved number explicitly, rather than relying on the first 50 search results.
   useEffect(() => {
     if (!draft?.id || !draft.jobNumbers || projectModeTouched || !account) return;
