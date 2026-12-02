@@ -2096,9 +2096,12 @@ function SurveyApp() {
   // Use the server's authorized counts across all pages and both open and
   // completed statuses. A filtered result or failed request is not a first-use state.
   const hasNarrowingFilters = Boolean(search.trim() || createdBy || projectNumber || status || regionFilter || locationFilter);
-  const noChecklistsYet = Boolean(currentGallery && !hasNarrowingFilters &&
+  // Welcome and caught-up guidance is only for verified standard users.
+  // Administrators retain the normal gallery empty state.
+  const standardUser = currentGallery?.access?.role === 'StandardUser' && !isAdmin;
+  const noChecklistsYet = Boolean(standardUser && currentGallery && !hasNarrowingFilters &&
     currentGallery.openTotal === 0 && currentGallery.completeTotal === 0);
-  const onlyCompletedChecklists = Boolean(currentGallery && !hasNarrowingFilters &&
+  const onlyCompletedChecklists = Boolean(standardUser && currentGallery && !hasNarrowingFilters &&
     currentGallery.openTotal === 0 && currentGallery.completeTotal > 0);
   const createChecklist = () => edit({ id: 0, jobNames: '', jobNumbers: '', region: '', status: 'Pending Approval', phases: [{ phaseId: 1, phase: '', dueDate: new Date().toLocaleDateString('en-CA'), tasks: [] }] });
   const statusIcons: Record<string, AdminIconName> = {all:'clipboard', pending:'clock', changes:'edit', approved:'check', complete:'check'};
@@ -2382,11 +2385,10 @@ function SurveyApp() {
             {galleryPending ? <GallerySkeleton/> : currentGalleryError ? <p className="checklist-empty">Select Refresh to try again.</p> : filtered.length === 0 ?
             noChecklistsYet ? <div className="ui-empty-state ui-gallery-welcome">
               <span aria-hidden="true"><AdminIcon name="clipboard" size={34}/></span>
-              <h2>{myChecklistsOnly ? 'No personal checklists yet' : 'No checklists yet'}</h2>
+              <h2>No checklists yet</h2>
               <p>Get started by creating a field packet checklist. Add your project information, survey phases and attachments, then submit it for approval.</p>
               <button type="button" className="ui-empty-create" onClick={createChecklist}><AdminIcon name="plus" size={18}/> Create a checklist</button>
               <small>Checklists you submit or have access to will appear here.</small>
-              {myChecklistsOnly && isAdmin && <button type="button" className="ui-text-button" onClick={() => { setMyChecklistsOnly(false); setGalleryPage(1); }}>View all accessible checklists</button>}
             </div> : onlyCompletedChecklists ? <div className="ui-empty-state ui-gallery-welcome">
               <span aria-hidden="true"><AdminIcon name="check" size={34}/></span>
               <h2>You're all caught up</h2>
