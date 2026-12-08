@@ -30,13 +30,23 @@ sealed class SurveyApprovalWorkflow(
         var clientId = Required("Graph:ClientId");
         var secret = Required("Graph:ClientSecret");
 
+        logger.LogInformation("Starting approval handoff for checklist {ChecklistId}, dispatch {DispatchId}", checklistId, dispatchId);
         var credential = new ClientSecretCredential(tenantId, clientId, secret);
         // The Flow audience MUST include the trailing slash. Per the Microsoft
         // identity platform scope syntax, that requires // before .default.
         // A scope without the double slash returns a token for the wrong aud,
         // which the Entra-protected HTTP trigger rejects with HTTP 403.
-        var token = await credential.GetTokenAsync(
-            new TokenRequestContext(["https://service.flow.microsoft.com//.default"]), ct);
+        AccessToken token;
+        try
+        {
+            token = await credential.GetTokenAsync(
+                new TokenRequestContext(["https://service.flow.microsoft.com//.default"]), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            DiagnosticLog.Failure(logger, "Acquire Power Automate access token", ex);
+            throw;
+        }
 
         using var request = new HttpRequestMessage(HttpMethod.Post, uri);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
@@ -61,7 +71,7 @@ sealed class SurveyApprovalWorkflow(
                 if (json.RootElement.TryGetProperty("error", out var error) &&
                     error.TryGetProperty("code", out var code) &&
                     code.ValueKind == JsonValueKind.String)
-                    errorCode = code.GetString();
+                    errorCode = DiagnosticLog.ProviderCode(code.GetString());
             }
             catch (JsonException) { /* Some failures have non-JSON bodies. */ }
             logger.LogError(

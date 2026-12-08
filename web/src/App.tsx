@@ -1862,9 +1862,11 @@ function SurveyApp() {
         });
         if (!ready.ok) {
           const detail = await ready.json().catch(() => null) as { detail?: string; error?: string } | null;
+          const reference = ready.headers.get('X-Correlation-ID');
           throw new Error('Attachment storage is not available: ' +
             (detail?.detail ?? detail?.error ?? 'HTTP ' + ready.status) +
-            '. Your form and queued files have not been discarded.');
+            '. Your form and queued files have not been discarded.' +
+            (reference ? ' Support reference: ' + reference : ''));
         }
       }
       if (!completingInitialUpload) {

@@ -90,3 +90,12 @@ Official references:
 - https://learn.microsoft.com/azure/developer/github/connect-from-azure-openid-connect
 - https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments
 - https://learn.microsoft.com/aspnet/core/client-side/spa/intro
+
+
+## Application diagnostics
+
+The ASP.NET Core Azure App Service logging provider writes application logs to Log stream when filesystem application logging is enabled. In the Web App, open Monitoring > App Service logs, enable Application logging (Filesystem), select Information for troubleshooting (Error for routine failure monitoring), save, then open Log stream. Azure can turn temporary filesystem logging off after 12 hours; re-enable it if necessary. Files are bounded to five retained files of 5 MiB each. This is not a replacement for durable centralized telemetry.
+
+API completion logs include HTTP method, route template, status, duration and correlation ID. Dependency failures record exception type, allowlisted Entra error codes, SQL error number/state, dependency HTTP status, and recognized configuration keys. SharePoint checks log Graph operation and request ID on unexpected HTTP failures. Startup configuration logs report presence only, not values. Signed flow URLs, raw exception messages, tokens, names, file contents and search strings are excluded from the new application diagnostics. Existing platform telemetry is separately configured and should be reviewed for privacy and retention.
+
+To investigate attachment failures, retry the saved form with Log stream open and search for the support reference shown in the UI, then look for Graph token acquisition or library resolution failures. Common identity codes: AADSTS7000215 (invalid client secret), AADSTS7000222 (expired client secret), AADSTS700016 (application not found). HTTP 403 from Graph suggests checking the app's site permissions; HTTP 404 can mean an incorrect site or library. No permissions should be widened simply to eliminate an error. Do not share raw credentials or tokens in support requests.

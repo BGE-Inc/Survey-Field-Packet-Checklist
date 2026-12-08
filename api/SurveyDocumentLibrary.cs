@@ -7,7 +7,8 @@ using Azure.Identity;
 // Files belong to the SQL phase row ID, stored in the document library's
 // numeric PhaseID column. No SharePoint checklist or phase lists are used.
 sealed class SurveyDocumentLibrary(
-    IConfiguration config, IHttpClientFactory factory, SurveySqlStore store)
+    IConfiguration config, IHttpClientFactory factory, SurveySqlStore store,
+    ILogger<SurveyDocumentLibrary> logger)
 {
     private readonly HttpClient _client = factory.CreateClient("graph");
     private readonly ClientSecretCredential _credential = new(
@@ -30,14 +31,24 @@ sealed class SurveyDocumentLibrary(
 
     private async Task<HttpRequestMessage> Authorized(HttpMethod method, string path, CancellationToken ct)
     {
-        var token = await _credential.GetTokenAsync(
-            new TokenRequestContext(["https://graph.microsoft.com/.default"]), ct);
+        AccessToken token;
+        try
+        {
+            token = await _credential.GetTokenAsync(
+                new TokenRequestContext(["https://graph.microsoft.com/.default"]), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            DiagnosticLog.Failure(logger, "Acquire Microsoft Graph access token", ex);
+            throw;
+        }
         var request = new HttpRequestMessage(method, path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
         return request;
     }
 
-    private async Task<JsonElement> Json(HttpMethod method, string path, object? body, CancellationToken ct)
+    private async Task<JsonElement> Json(HttpMethod method, string path, object? body, CancellationToken ct,
+        [System.Runtime.CompilerServices.CallerMemberName] string operation = "")
     {
         using var request = await Authorized(method, path, ct);
         if (body is not null)
@@ -46,6 +57,7 @@ sealed class SurveyDocumentLibrary(
                 JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json");
         }
         using var response = await _client.SendAsync(request, ct);
+        LogGraphResponse(response, operation);
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength == 0)
             return JsonSerializer.SerializeToElement(new { });
@@ -56,8 +68,23 @@ sealed class SurveyDocumentLibrary(
         return json.RootElement.Clone();
     }
 
-    private Task<JsonElement> Get(string path, CancellationToken ct) =>
-        Json(HttpMethod.Get, path, null, ct);
+    private Task<JsonElement> Get(string path, CancellationToken ct,
+        [System.Runtime.CompilerServices.CallerMemberName] string operation = "") =>
+        Json(HttpMethod.Get, path, null, ct, operation);
+
+    private void LogGraphResponse(HttpResponseMessage response, string operation)
+    {
+        if (response.IsSuccessStatusCode) return;
+        string? requestId = null;
+        if (response.Headers.TryGetValues("request-id", out var values) &&
+            Guid.TryParse(values.FirstOrDefault(), out var parsed))
+            requestId = parsed.ToString();
+        // Missing folders/files and creation conflicts may be expected.
+        var level = response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict
+            ? LogLevel.Debug : LogLevel.Error;
+        logger.Log(level, "Graph operation {GraphOperation} returned HTTP {GraphStatus}; Graph request ID {GraphRequestId}",
+            operation, (int)response.StatusCode, requestId ?? "unavailable");
+    }
 
     private static string? Text(JsonElement value, string name) =>
         value.ValueKind == JsonValueKind.Object &&
@@ -76,14 +103,14 @@ sealed class SurveyDocumentLibrary(
             throw new InvalidOperationException("Invalid SharePoint site configuration.");
 
         var site = await Get(
-            $"sites/{hostname}:/{string.Join("/", sitePath.Split('/').Select(Uri.EscapeDataString))}", ct);
+            $"sites/{hostname}:/{string.Join("/", sitePath.Split('/').Select(Uri.EscapeDataString))}", ct, "Resolve SharePoint site");
         var siteId = Text(site, "id")
             ?? throw new InvalidOperationException("SharePoint site was not returned by Graph.");
         string? listId = null;
         string? next = $"sites/{Uri.EscapeDataString(siteId)}/lists?$select=id,displayName,name,list&$top=200";
         while (next is not null)
         {
-            var page = await Get(next, ct);
+            var page = await Get(next, ct, "Find SharePoint document library");
             foreach (var item in page.GetProperty("value").EnumerateArray())
             {
                 if (string.Equals(Text(item, "displayName"), name, StringComparison.OrdinalIgnoreCase) ||
@@ -106,7 +133,7 @@ sealed class SurveyDocumentLibrary(
                 "Set SharePoint:DocumentLibraryName to the library's actual display name.");
 
         var listPath = $"sites/{Uri.EscapeDataString(siteId)}/lists/{Uri.EscapeDataString(listId)}";
-        var drive = await Get($"{listPath}/drive", ct);
+        var drive = await Get($"{listPath}/drive", ct, "Resolve document library drive");
         var driveId = Text(drive, "id")
             ?? throw new InvalidOperationException("The configured SharePoint list is not a document library.");
 
@@ -116,7 +143,7 @@ sealed class SurveyDocumentLibrary(
         string? columnNext = $"{listPath}/columns?$select=name,displayName,number&$top=200";
         while (columnNext is not null)
         {
-            var columns = await Get(columnNext, ct);
+            var columns = await Get(columnNext, ct, "Read document library columns");
             foreach (var column in columns.GetProperty("value").EnumerateArray())
             {
                 if (string.Equals(Text(column, "displayName"), "PhaseID", StringComparison.OrdinalIgnoreCase) ||
@@ -138,6 +165,7 @@ sealed class SurveyDocumentLibrary(
         if (phaseColumn is null)
             throw new InvalidOperationException("The configured document library is missing the Number column PhaseID.");
 
+        logger.LogDebug("SharePoint site, document library and numeric PhaseID column resolved");
         return _cachedLibrary = new Library(siteId, listId, driveId, phaseColumn);
     }
 
@@ -370,8 +398,10 @@ sealed class SurveyDocumentLibrary(
 
     public async Task CheckReady(CancellationToken ct)
     {
+        logger.LogInformation("Checking SharePoint attachment storage readiness");
         var library = await ResolveLibrary(ct);
-        await Get($"{Drive(library)}/root", ct);
+        await Get($"{Drive(library)}/root", ct, "Check document library root");
+        logger.LogInformation("SharePoint attachment storage is ready");
     }
 
     public async Task<object> ListAttachments(int checklistId, int phaseId, CancellationToken ct)
@@ -436,6 +466,7 @@ sealed class SurveyDocumentLibrary(
             request.Content = new ByteArrayContent(buffer.ToArray());
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
             using var response = await _client.SendAsync(request, ct);
+            LogGraphResponse(response, "Upload phase attachment");
             response.EnsureSuccessStatusCode();
             await using var stream = await response.Content.ReadAsStreamAsync(ct);
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
@@ -453,7 +484,7 @@ sealed class SurveyDocumentLibrary(
             // Never leave an unlinked file in the library when writing PhaseID
             // fails. The frontend keeps the file queued so it can be retried.
             try { await Json(HttpMethod.Delete, $"{drive}/items/{Uri.EscapeDataString(driveItemId)}", null, ct); }
-            catch { /* Best-effort cleanup; preserve original error. */ }
+            catch (Exception cleanupError) { DiagnosticLog.Failure(logger, "Compensating SharePoint upload cleanup", cleanupError); }
             throw;
         }
         return new StoredFile(driveItemId,
