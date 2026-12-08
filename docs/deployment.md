@@ -43,10 +43,10 @@ In GitHub > Settings > Environments, create an environment named exactly `dev`. 
 - AZURE_TENANT_ID: Microsoft Entra tenant ID
 - AZURE_SUBSCRIPTION_ID: Azure subscription ID
 
-In Azure, open the deployment identity > Federated credentials > Add credential. Choose GitHub Actions, organization BGE-Inc, repository Survey-Field-Packet-Checklist, entity type **Environment**, name **dev**. The expected token subject is:
+In Azure, open the deployment identity > Federated credentials > Add credential. Choose GitHub Actions, organization BGE-Inc, repository Survey-Field-Packet-Checklist, entity type **Environment**, name **dev**. Use immutable organization ID `158359634` and repository ID `1446137120` as shown in the Azure credential form. The expected token subject is:
 
 ```text
-repo:BGE-Inc/Survey-Field-Packet-Checklist:environment:dev
+repo:BGE-Inc@158359634/Survey-Field-Packet-Checklist@1446137120:environment:dev
 ```
 
 Issuer: `https://token.actions.githubusercontent.com`; audience: `api://AzureADTokenExchange`. Environment-scoped OIDC subjects differ from branch-scoped subjects. Do not select a branch subject when the job references a GitHub environment.
@@ -65,7 +65,7 @@ The existing Static Web Apps workflow is retained as manual-only fallback after 
 
 Create and review the dedicated production Web App (planned name: app-surveyfieldpacket-prod), separate runtime and deployment identities, SQL schema and data access, Key Vault, SharePoint library and Power Automate flow. Configure production ASPNETCORE_ENVIRONMENT=Production, ProjectSql__Database=bgeazrpowerappsDB and ProjectSql__Server, and set production Key Vault, AzureAd, Graph and SharePoint configuration explicitly. Register the production frontend origin in Entra. The existing frontend uses the shared SPA/API app registration IDs; if separate registrations are chosen, configure the frontend and API together before enabling PROD.
 
-Create a GitHub environment named `prod`, restrict deployments to `main`, and set the three Azure OIDC secrets to the production deployment identity and subscription. Set the **environment variable** AZURE_RESOURCE_GROUP to the actual production resource group. The identity must have a federated credential with subject `repo:BGE-Inc/Survey-Field-Packet-Checklist:environment:prod` and Website Contributor access only to the production Web App. If a different production app name/server is chosen, update the explicit workflow target via a reviewed change.
+Create a GitHub environment named `prod`, restrict deployments to `main`, and set the three Azure OIDC secrets to the production deployment identity and subscription. Set the **environment variable** AZURE_RESOURCE_GROUP to the actual production resource group. The identity must have a federated credential with subject `repo:BGE-Inc@158359634/Survey-Field-Packet-Checklist@1446137120:environment:prod` and Website Contributor access only to the production Web App. If a different production app name/server is chosen, update the explicit workflow target via a reviewed change.
 
 Protect main with a reviewed pull request and required build check. Configure required deployment reviewers if available for BGE's GitHub plan (availability differs for private repositories); otherwise rely on enforced PR reviews and a controlled enable switch. Never use the same deployment identity for DEV and PROD. Only after approval and verification set the repository variable ENABLE_PROD_DEPLOYMENT=true. The workflow will then deploy from main only.
 
