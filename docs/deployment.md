@@ -35,7 +35,7 @@ In the existing Entra frontend SPA app registration, add the Web App's exact def
 
 ### 2. Configure GitHub and Azure OIDC (one time)
 
-Use a dedicated user-assigned managed identity for GitHub deployments (suggested: `id-surveyfieldpacket-deploy-dev`). Grant it **Website Contributor** (Azure built-in role: Websites Contributor) only on the DEV Web App, not at subscription scope. An Azure administrator may need to create the identity or grant the role. This deployment identity is not the app's existing system-assigned runtime identity.
+Use a dedicated user-assigned managed identity for GitHub deployments (suggested: `id-surveyfieldpacket-deploy-dev`). Grant it **Website Contributor** only on the DEV Web App, not at subscription scope. An Azure administrator may need to create the identity or grant the role. This deployment identity is not the app's existing system-assigned runtime identity.
 
 In GitHub > Settings > Environments, create an environment named exactly `dev`. Restrict deployment branches to the selected branch `dev`. Set three environment secrets:
 
@@ -57,7 +57,7 @@ No publish-profile password, client secret or deployment token is needed. If usi
 
 After DEV identity, secrets, branch restrictions, Azure settings and SPA redirect are configured, go to GitHub > Settings > Secrets and variables > Actions > Variables. Create a **repository variable** (not environment secret) `ENABLE_DEV_DEPLOYMENT` with value `true`. It defaults to disabled when absent. Leave `ENABLE_PROD_DEPLOYMENT` absent or false.
 
-Merge feature/deployment-setup into dev after its build passes. If already merged, open Actions > Survey Field Packet - CI/CD > Run workflow and select dev. The next push to dev also deploys automatically.
+Merge feature/deployment-setup into dev after its build passes. If already merged, the next push to dev deploys automatically. Manual Run workflow is available once the workflow also exists on the repository's default branch; select dev when manually dispatching it. Do not promote to main merely to enable manual dispatch.
 
 The existing Static Web Apps workflow is retained as manual-only fallback after this merge; it no longer automatically deploys on pushes or PRs. Leave the Static Web App resource and its deployment token alone until the combined app is confirmed. Then remove the unused resource, legacy workflow and corresponding GitHub secret after confirming no other app relies on them.
 
