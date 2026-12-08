@@ -1,0 +1,226 @@
+name: Survey Field Packet - CI/CD
+
+on:
+  push:
+    branches: [dev, main, 'feature/**']
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Do not interrupt an in-flight deployment when another commit arrives.
+concurrency:
+  group: survey-fieldpacket-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and validate combined application
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish React and .NET
+        shell: pwsh
+        run: |
+          dotnet publish api/SurveyFieldPacket.Api.csproj -c Release --no-self-contained -o "$env:RUNNER_TEMP/publish" -p:NuGetAudit=true -p:NuGetAuditMode=all
+          if ($LASTEXITCODE -ne 0) { throw "Combined publish failed." }
+      - name: Review NuGet vulnerabilities
+        shell: pwsh
+        run: |
+          dotnet list api/SurveyFieldPacket.Api.csproj package --vulnerable --include-transitive
+          if ($LASTEXITCODE -ne 0) { throw "NuGet dependency review failed." }
+      - name: Validate and archive publish output
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'publish'
+          foreach ($file in @('SurveyFieldPacket.Api.dll', 'SurveyFieldPacket.Api.runtimeconfig.json', 'web.config', 'wwwroot/index.html')) {
+            if (-not (Test-Path (Join-Path $output $file) -PathType Leaf)) {
+              throw "Missing published file: $file"
+            }
+          }
+          $index = Get-Content (Join-Path $output 'wwwroot/index.html') -Raw
+          if ($index -notmatch '/assets/' -or $index -match '/src/main.tsx') {
+            throw "Expected compiled Vite assets in index.html."
+          }
+          if (-not (Get-ChildItem (Join-Path $output 'wwwroot/assets') -Recurse -File | Where-Object Extension -eq '.js')) {
+            throw "No published JavaScript bundles."
+          }
+          Compress-Archive -Path "$output/*" -DestinationPath "$env:RUNNER_TEMP/survey-field-packet.zip" -Force
+      - name: Store deployment package
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: survey-field-packet
+          path: ${{ runner.temp }}/survey-field-packet.zip
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  deploy_dev:
+    name: Deploy DEV
+    needs: build
+    # Pull requests and feature branches can build but cannot deploy.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev' && vars.ENABLE_DEV_DEPLOYMENT == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: survey-fieldpacket-dev-deployment
+      cancel-in-progress: false
+    env:
+      AZURE_CORE_OUTPUT: none
+      APP_NAME: app-surveyfieldpacket-dev
+      RESOURCE_GROUP: rg-survey-field-packet-dev
+      EXPECTED_ENVIRONMENT: Development
+      EXPECTED_DATABASE: bgeazrpowerappsDBDev
+      EXPECTED_SERVER: bgeazrpowerapps.database.windows.net
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: survey-field-packet
+          path: package
+      - name: Authenticate to Azure using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Verify deployment destination and database isolation
+        id: target
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$RESOURCE_GROUP" || { echo "Configure the environment resource group."; exit 1; }
+          host=$(az webapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --query defaultHostName -o tsv)
+          [[ "$host" == *.azurewebsites.net ]] || { echo "Unexpected App Service hostname."; exit 1; }
+
+          # Select only non-secret routing settings. Do not print all app settings.
+          settings=$(az webapp config appsettings list --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --query "[?name=='ASPNETCORE_ENVIRONMENT' || name=='DOTNET_ENVIRONMENT' || name=='ProjectSql__Server' || name=='ProjectSql__Database'].{name:name,value:value}" -o json)
+          get_setting() { jq -r --arg name "$1" 'map(select(.name == $name)) | .[0].value // ""' <<< "$settings"; }
+          [[ "$(get_setting ASPNETCORE_ENVIRONMENT)" == "$EXPECTED_ENVIRONMENT" ]] || { echo "Incorrect ASPNETCORE_ENVIRONMENT."; exit 1; }
+          dotnet_env=$(get_setting DOTNET_ENVIRONMENT)
+          [[ -z "$dotnet_env" || "$dotnet_env" == "$EXPECTED_ENVIRONMENT" ]] || { echo "Conflicting DOTNET_ENVIRONMENT."; exit 1; }
+          [[ "$(get_setting ProjectSql__Database)" == "$EXPECTED_DATABASE" ]] || { echo "Incorrect SQL database."; exit 1; }
+          [[ "$(get_setting ProjectSql__Server)" == "$EXPECTED_SERVER" ]] || { echo "Incorrect SQL server."; exit 1; }
+          echo "url=https://$host" >> "$GITHUB_OUTPUT"
+      - name: Deploy combined application to App Service
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ env.APP_NAME }}
+          package: package/survey-field-packet.zip
+      - name: Verify application startup, frontend and authentication
+        shell: bash
+        env:
+          BASE_URL: ${{ steps.target.outputs.url }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 6 --max-time 20 "$BASE_URL/health" -o health.json
+          jq -e '.status == "ok"' health.json > /dev/null
+          curl --fail --silent --show-error --max-time 30 "$BASE_URL/" -o index.html
+          grep -q 'Survey Field Packet Checklist' index.html
+          grep -q '/assets/' index.html
+          if grep -q '/src/main.tsx' index.html; then
+            echo "Unexpected development frontend."
+            exit 1
+          fi
+          asset=$(grep -oE 'src="/assets/[^"]+\.js"' index.html | head -n 1 | cut -d '"' -f 2)
+          test -n "$asset"
+          curl --fail --silent --show-error --max-time 30 "$BASE_URL$asset" -o app.js
+          test -s app.js
+          status=$(curl --silent --show-error --max-time 30 -o /dev/null -w '%{http_code}' "$BASE_URL/api/me")
+          [[ "$status" == 401 || "$status" == 403 ]] || { echo "Unauthenticated API returned HTTP $status, expected 401 or 403."; exit 1; }
+          echo "Deployment smoke checks passed."
+
+  deploy_prod:
+    name: Deploy PROD
+    needs: build
+    # Pull requests and feature branches can build but cannot deploy.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.ENABLE_PROD_DEPLOYMENT == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: prod
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: survey-fieldpacket-prod-deployment
+      cancel-in-progress: false
+    env:
+      AZURE_CORE_OUTPUT: none
+      APP_NAME: app-surveyfieldpacket-prod
+      RESOURCE_GROUP: '${{ vars.AZURE_RESOURCE_GROUP }}'
+      EXPECTED_ENVIRONMENT: Production
+      EXPECTED_DATABASE: bgeazrpowerappsDB
+      EXPECTED_SERVER: bgeazrpowerapps.database.windows.net
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: survey-field-packet
+          path: package
+      - name: Authenticate to Azure using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Verify deployment destination and database isolation
+        id: target
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$RESOURCE_GROUP" || { echo "Configure the environment resource group."; exit 1; }
+          host=$(az webapp show --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --query defaultHostName -o tsv)
+          [[ "$host" == *.azurewebsites.net ]] || { echo "Unexpected App Service hostname."; exit 1; }
+
+          # Select only non-secret routing settings. Do not print all app settings.
+          settings=$(az webapp config appsettings list --name "$APP_NAME" --resource-group "$RESOURCE_GROUP" --query "[?name=='ASPNETCORE_ENVIRONMENT' || name=='DOTNET_ENVIRONMENT' || name=='ProjectSql__Server' || name=='ProjectSql__Database'].{name:name,value:value}" -o json)
+          get_setting() { jq -r --arg name "$1" 'map(select(.name == $name)) | .[0].value // ""' <<< "$settings"; }
+          [[ "$(get_setting ASPNETCORE_ENVIRONMENT)" == "$EXPECTED_ENVIRONMENT" ]] || { echo "Incorrect ASPNETCORE_ENVIRONMENT."; exit 1; }
+          dotnet_env=$(get_setting DOTNET_ENVIRONMENT)
+          [[ -z "$dotnet_env" || "$dotnet_env" == "$EXPECTED_ENVIRONMENT" ]] || { echo "Conflicting DOTNET_ENVIRONMENT."; exit 1; }
+          [[ "$(get_setting ProjectSql__Database)" == "$EXPECTED_DATABASE" ]] || { echo "Incorrect SQL database."; exit 1; }
+          [[ "$(get_setting ProjectSql__Server)" == "$EXPECTED_SERVER" ]] || { echo "Incorrect SQL server."; exit 1; }
+          echo "url=https://$host" >> "$GITHUB_OUTPUT"
+      - name: Deploy combined application to App Service
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ env.APP_NAME }}
+          package: package/survey-field-packet.zip
+      - name: Verify application startup, frontend and authentication
+        shell: bash
+        env:
+          BASE_URL: ${{ steps.target.outputs.url }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 6 --max-time 20 "$BASE_URL/health" -o health.json
+          jq -e '.status == "ok"' health.json > /dev/null
+          curl --fail --silent --show-error --max-time 30 "$BASE_URL/" -o index.html
+          grep -q 'Survey Field Packet Checklist' index.html
+          grep -q '/assets/' index.html
+          if grep -q '/src/main.tsx' index.html; then
+            echo "Unexpected development frontend."
+            exit 1
+          fi
+          asset=$(grep -oE 'src="/assets/[^"]+\.js"' index.html | head -n 1 | cut -d '"' -f 2)
+          test -n "$asset"
+          curl --fail --silent --show-error --max-time 30 "$BASE_URL$asset" -o app.js
+          test -s app.js
+          status=$(curl --silent --show-error --max-time 30 -o /dev/null -w '%{http_code}' "$BASE_URL/api/me")
+          [[ "$status" == 401 || "$status" == 403 ]] || { echo "Unauthenticated API returned HTTP $status, expected 401 or 403."; exit 1; }
+          echo "Deployment smoke checks passed."
+

@@ -2,6 +2,10 @@
 
 React + TypeScript frontend (`web/`) and ASP.NET Core 10 API (`api/`).
 
+## Deployment
+
+The application publishes as a single Azure App Service: the API serves the compiled React frontend at `/` and authenticated endpoints at `/api/`. GitHub Actions builds the combined application and supports isolated DEV (`dev`) and PROD (`main`) deployment using OIDC. Deployment is disabled until the corresponding repository enable variable and Azure/GitHub environment are configured. See [deployment setup and smoke tests](docs/deployment.md). Local development is unchanged.
+
 ## Data architecture
 
 The **only application data tables** are in Azure SQL. The DEV API uses `bgeazrpowerappsDBDev`, while production uses `bgeazrpowerappsDB` on the same Azure SQL server:
@@ -108,7 +112,8 @@ To verify, check the API startup logs for `Survey SQL configured for <server>/<d
 From the repository root, in one terminal:
 
 ```powershell
-git pull origin feature/sharepoint-phase-reads
+git switch dev
+git pull origin dev
 cd api
 dotnet run --urls http://localhost:5000
 ```

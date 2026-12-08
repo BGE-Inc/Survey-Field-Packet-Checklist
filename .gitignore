@@ -6,3 +6,10 @@
 **/.env.*
 !**/.env.example
 **/.npmrc.local
+
+# Local publish output and credential-bearing Visual Studio profiles
+/publish/
+**/Properties/PublishProfiles/*.pubxml.user
+**/Properties/PublishProfiles/*.pubxml
+*.PublishSettings
+*.publishsettings
