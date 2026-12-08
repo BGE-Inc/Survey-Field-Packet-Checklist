@@ -80,10 +80,12 @@ sealed class SurveyDocumentLibrary(
             Guid.TryParse(values.FirstOrDefault(), out var parsed))
             requestId = parsed.ToString();
         // Missing folders/files and creation conflicts may be expected.
-        var level = response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict
+        var resolvingLibrary = operation is "Resolve SharePoint site" or "Find SharePoint document library"
+            or "Resolve document library drive" or "Read document library columns" or "Check document library root";
+        var level = !resolvingLibrary && (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict)
             ? LogLevel.Debug : LogLevel.Error;
-        logger.Log(level, "Graph operation {GraphOperation} returned HTTP {GraphStatus}; Graph request ID {GraphRequestId}",
-            operation, (int)response.StatusCode, requestId ?? "unavailable");
+        logger.Log(level, "Graph operation {GraphOperation} returned HTTP {GraphStatus}; Graph request ID {GraphRequestId}; reference {CorrelationId}",
+            operation, (int)response.StatusCode, requestId ?? "unavailable", DiagnosticLog.CorrelationId);
     }
 
     private static string? Text(JsonElement value, string name) =>
@@ -398,10 +400,10 @@ sealed class SurveyDocumentLibrary(
 
     public async Task CheckReady(CancellationToken ct)
     {
-        logger.LogInformation("Checking SharePoint attachment storage readiness");
+        logger.LogInformation("Checking SharePoint attachment storage readiness; reference {CorrelationId}", DiagnosticLog.CorrelationId);
         var library = await ResolveLibrary(ct);
         await Get($"{Drive(library)}/root", ct, "Check document library root");
-        logger.LogInformation("SharePoint attachment storage is ready");
+        logger.LogInformation("SharePoint attachment storage is ready; reference {CorrelationId}", DiagnosticLog.CorrelationId);
     }
 
     public async Task<object> ListAttachments(int checklistId, int phaseId, CancellationToken ct)

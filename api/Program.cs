@@ -11,7 +11,8 @@ builder.Services.Configure<Microsoft.Extensions.Logging.AzureAppServices.AzureFi
     options.FileName = "survey-diagnostics-";
     options.FileSizeLimit = 5 * 1024 * 1024;
     options.RetainedFileCountLimit = 5;
-    options.IncludeScopes = true;
+    // Framework scopes can contain actual paths; record our own safe correlation IDs instead.
+    options.IncludeScopes = false;
 });
 // Use route templates in our own request logs rather than framework logs
 // containing actual attachment names and search query strings.
@@ -122,11 +123,7 @@ app.Use(async (context, next) =>
     var correlationId = System.Diagnostics.Activity.Current?.TraceId.ToString()
         ?? Guid.NewGuid().ToString("N");
     var route = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? "unmatched API route";
-    using var scope = app.Logger.BeginScope(new Dictionary<string, object>
-    {
-        ["CorrelationId"] = correlationId,
-        ["Operation"] = route
-    });
+    using var diagnosticContext = DiagnosticLog.BeginRequest(correlationId, route);
     context.Response.Headers["X-Correlation-ID"] = correlationId;
     var timer = System.Diagnostics.Stopwatch.StartNew();
     try

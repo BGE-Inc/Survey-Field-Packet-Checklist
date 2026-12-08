@@ -5,6 +5,20 @@ using Microsoft.Data.SqlClient;
 // content, tokens, SQL statements/parameters, or signed dependency URLs.
 internal static class DiagnosticLog
 {
+    private sealed record RequestContext(string CorrelationId, string Route);
+    private static readonly AsyncLocal<RequestContext?> Current = new();
+    private sealed class RestoreContext(RequestContext? previous) : IDisposable
+    {
+        public void Dispose() => Current.Value = previous;
+    }
+    public static IDisposable BeginRequest(string correlationId, string route)
+    {
+        var previous = Current.Value;
+        Current.Value = new RequestContext(correlationId, route);
+        return new RestoreContext(previous);
+    }
+    public static string CorrelationId => Current.Value?.CorrelationId ?? "startup/background";
+
     private static readonly string[] RequiredSettings =
     [
         "AzureAd:TenantId", "AzureAd:ClientId", "Graph:TenantId", "Graph:ClientId",
@@ -71,10 +85,10 @@ internal static class DiagnosticLog
         }
         logger.LogError("Operation {OperationName} failed; exception {ExceptionTypes}; identity codes {IdentityCodes}; " +
             "SQL number {SqlNumber}, state {SqlState}, connection {SqlConnectionId}; dependency HTTP {DependencyStatus}; " +
-            "configuration keys {ConfigurationKeys}; hint {ConfigurationHint}; source {SourceMethod}",
+            "configuration keys {ConfigurationKeys}; hint {ConfigurationHint}; source {SourceMethod}; route {Route}; reference {CorrelationId}",
             operation, string.Join(" -> ", types),
             aadCodes.Count == 0 ? "none" : string.Join(",", aadCodes), sqlNumber, sqlState, sqlConnectionId,
             status, keys.Count == 0 ? "none" : string.Join(",", keys), configurationHint,
-            exception.TargetSite?.Name ?? "unknown");
+            exception.TargetSite?.Name ?? "unknown", Current.Value?.Route ?? "none", CorrelationId);
     }
 }
