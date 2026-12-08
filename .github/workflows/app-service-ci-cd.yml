@@ -119,10 +119,14 @@ jobs:
           [[ "$(get_setting ProjectSql__Server)" == "$EXPECTED_SERVER" ]] || { echo "Incorrect SQL server."; exit 1; }
           echo "url=https://$host" >> "$GITHUB_OUTPUT"
       - name: Deploy combined application to App Service
-        uses: azure/webapps-deploy@v3
-        with:
-          app-name: ${{ env.APP_NAME }}
-          package: package/survey-field-packet.zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s package/survey-field-packet.zip
+          # Use the same authenticated Azure CLI session as the target checks.
+          az webapp deploy --resource-group "$RESOURCE_GROUP" --name "$APP_NAME" \
+            --src-path package/survey-field-packet.zip --type zip --async false \
+            --output none
       - name: Verify application startup, frontend and authentication
         shell: bash
         env:
@@ -197,10 +201,14 @@ jobs:
           [[ "$(get_setting ProjectSql__Server)" == "$EXPECTED_SERVER" ]] || { echo "Incorrect SQL server."; exit 1; }
           echo "url=https://$host" >> "$GITHUB_OUTPUT"
       - name: Deploy combined application to App Service
-        uses: azure/webapps-deploy@v3
-        with:
-          app-name: ${{ env.APP_NAME }}
-          package: package/survey-field-packet.zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s package/survey-field-packet.zip
+          # Use the same authenticated Azure CLI session as the target checks.
+          az webapp deploy --resource-group "$RESOURCE_GROUP" --name "$APP_NAME" \
+            --src-path package/survey-field-packet.zip --type zip --async false \
+            --output none
       - name: Verify application startup, frontend and authentication
         shell: bash
         env:
